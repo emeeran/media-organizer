@@ -1,4 +1,11 @@
-# My App Idea
-Target: [Who is this for?]
-Features: [List core features]
+Media Organizer: A High-Precision Duplicate Finder & Efficient Organizer
+
+I possess an extensive collection of photographs and videos, the majority of which exist as multiple copies under distinct/same filenames. I intend to develop a lightweight, high-precision duplicate media finder and efficient organizer characterized by minimal interface clutter. 
+
+- [ ] Recursively search for duplicate photographs and videos using a high-precision methodology.
+- [ ] Provide options to retain the original, most recent, or largest file among similar photographs and videos.
+- [ ] Provide options to organize retained photographs and videos by date or location, or to leave them in their current location.
+- [ ] Append duplicate photographs and videos with the identifier "dupe-[increment number]".
+- [ ] Relocate duplicate photographs and videos to the "dupes-found" directory without preserving any subdirectories.
+- [ ] Incorporate an undo function.
 Tech: python
