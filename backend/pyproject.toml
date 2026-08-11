@@ -5,8 +5,13 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "av>=18.0.0",
     "fastapi>=0.141.1",
+    "pillow>=12.3.0",
+    "pillow-heif>=1.5.0",
     "pydantic>=2.13.4",
+    "rawpy>=0.27.0",
+    "sqlalchemy>=2.0.51",
     "uvicorn>=0.52.1",
 ]
 
@@ -29,7 +34,7 @@ line-length = 100
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app"]
+known-first-party = ["app", "config", "domain", "adapters", "infra", "api"]
 
 [tool.black]
 line-length = 100

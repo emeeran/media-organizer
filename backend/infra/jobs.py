@@ -1,0 +1,288 @@
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path, PurePath
+from typing import Any
+
+from adapters.fingerprint import PillowFingerprinter, PyAVFingerprinter
+from adapters.metadata import PillowMetadataReader
+from config import Settings
+from domain.batch import validate_batch
+from domain.detector import form_duplicate_groups
+from domain.disposition import plan_operations
+from domain.model import (
+    ContentFingerprint,
+    DuplicateGroup,
+    DuplicateGroupPreview,
+    Error,
+    MediaKind,
+    Operation,
+    OperationKind,
+    ProgressEvent,
+    RunConfig,
+    RunPreview,
+    RunState,
+    RunSummary,
+    SkippedItem,
+    UnsupportedFormat,
+    _Item,
+)
+from domain.ports import Clock, FilesystemGateway, Geocoder, MetadataReader
+from domain.selection import elect_keeper
+from infra.db import SqliteStores
+from infra.ids import new_id as _new_id
+
+
+@dataclass
+class RunSnapshot:
+    """In-memory view of a Run for polling + SSE (FR-39)."""
+
+    run_id: str
+    source_tree: str
+    state: RunState = RunState.CREATED
+    phase: RunState = RunState.CREATED
+    current: int = 0
+    total: int | None = None
+    message: str | None = None
+    preview: RunPreview | None = None
+    error: Error | None = None
+    events: list[ProgressEvent] = field(default_factory=list)
+    skipped: list[SkippedItem] = field(default_factory=list)
+    lock: threading.RLock = field(default_factory=threading.RLock)
+
+    def emit(self, phase: RunState, current: int, total: int | None, message: str | None) -> None:
+        with self.lock:
+            self.phase = phase
+            self.current = current
+            self.total = total
+            self.message = message
+            self.events.append(
+                ProgressEvent(
+                    run_id=self.run_id,
+                    phase=phase,
+                    current=current,
+                    total=total,
+                    message=message,
+                )
+            )
+
+    def status_payload(self) -> dict[str, Any]:
+        """Polling payload: ProgressEvent-style while in flight (FR-39)."""
+        with self.lock:
+            return {
+                "run_id": self.run_id,
+                "state": self.state.value,
+                "phase": self.phase.value,
+                "current": self.current,
+                "total": self.total,
+                "message": self.message,
+            }
+
+
+class JobManager:
+    """Drives Run pipelines as background threads (§9). Thread-safe."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        stores: SqliteStores,
+        gateway: FilesystemGateway,
+        geocoder: Geocoder,
+        clock: Clock,
+    ) -> None:
+        self.settings = settings
+        self.stores = stores
+        self.gateway = gateway
+        self.geocoder = geocoder
+        self.clock = clock
+        self._runs: dict[str, RunSnapshot] = {}
+        self._lock = threading.Lock()
+
+    def snapshot(self, run_id: str) -> RunSnapshot | None:
+        with self._lock:
+            return self._runs.get(run_id)
+
+    def submit(self, run_id: str, config: RunConfig) -> RunSnapshot:
+        snap = RunSnapshot(run_id=run_id, source_tree=config.source_tree)
+        with self._lock:
+            self._runs[run_id] = snap
+        thread = threading.Thread(
+            target=self._run_pipeline, args=(snap, config), daemon=True, name=f"run-{run_id}"
+        )
+        thread.start()
+        return snap
+
+    # ---- pipeline -------------------------------------------------------- #
+
+    def _run_pipeline(self, snap: RunSnapshot, config: RunConfig) -> None:
+        try:
+            snap.state = RunState.SCANNING
+            snap.emit(RunState.SCANNING, 0, None, "scanning source tree")
+            items = self._scan(snap, config)
+
+            snap.state = RunState.DETECTING
+            snap.emit(RunState.DETECTING, 0, len(items), "fingerprinting")
+            items = self._fingerprint_all(snap, config, items)
+
+            snap.state = RunState.PLANNING
+            snap.emit(RunState.PLANNING, 0, None, "planning disposition")
+            groups, operations, summary, group_previews = self._plan(snap, config, items)
+
+            self.stores.persist_preview(snap.run_id, group_previews, operations)
+            preview = RunPreview(
+                run_id=snap.run_id,
+                state=RunState.PREVIEWED,
+                source_tree=config.source_tree,
+                inventory_count=len(items),
+                skipped=list(snap.skipped),
+                groups=group_previews,
+                operations=operations,
+                summary=summary,
+            )
+            self.stores.set_preview(snap.run_id, preview)
+            with snap.lock:
+                snap.preview = preview
+                snap.state = RunState.PREVIEWED
+            snap.emit(RunState.PREVIEWED, len(items), len(items), "preview ready")
+        except Exception as exc:  # pragma: no cover — defensive
+            err = Error(code="run_failed", message=str(exc))
+            with snap.lock:
+                snap.error = err
+                snap.state = RunState.FAILED
+            self.stores.set_run_state(snap.run_id, RunState.FAILED, error=err)
+            snap.emit(RunState.FAILED, snap.current, snap.total, f"failed: {exc}")
+
+    def _scan(self, snap: RunSnapshot, config: RunConfig) -> list[_Item]:
+        """Walk ``source_tree``, admit media by extension, read metadata (FR-1/2/3/6/7).
+
+        Skipped items (unsupported/unreadable) are appended to ``snap.skipped``.
+        Returns admitted items with placeholder signatures (filled in fingerprint phase).
+        """
+        photo_exts = {e.lower() for e in config.photo_formats}
+        video_exts = {e.lower() for e in config.video_formats}
+        raw_exts = {e.lower() for e in config.raw_formats} if config.include_raw else set()
+        dupes_dir = config.dupes_found_dir.lower()
+        reader = PillowMetadataReader(self.gateway)
+        entries: list[tuple[str, MediaKind]] = []
+        visited: set[str] = set()
+
+        for dirpath, names in self.gateway.walk(config.source_tree):
+            try:
+                real_dir = str(Path(dirpath).resolve())
+            except (OSError, RuntimeError):
+                continue
+            if real_dir in visited:  # bound symlink loops (NFR-14)
+                continue
+            visited.add(real_dir)
+            for name in names:
+                if (
+                    config.exclude_dupes_found
+                    and dupes_dir
+                    and dupes_dir in PurePath(dirpath).parts
+                ):
+                    continue  # FR-4 / A14
+                ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+                full = str(Path(dirpath) / name)
+                if ext in photo_exts or ext in raw_exts:
+                    entries.append((full, MediaKind.PHOTO))
+                elif ext in video_exts:
+                    entries.append((full, MediaKind.VIDEO))
+
+        snap.emit(RunState.SCANNING, len(entries), len(entries), "scan complete")
+        return self._extract_metadata(snap, entries, reader)
+
+    def _extract_metadata(
+        self, snap: RunSnapshot, entries: list[tuple[str, MediaKind]], reader: MetadataReader
+    ) -> list[_Item]:
+        items: list[_Item] = []
+        for i, (path, kind) in enumerate(entries):
+            try:
+                meta = reader.read(path, kind)
+            except UnsupportedFormat:
+                snap.skipped.append(SkippedItem(path=path, reason="unsupported"))
+                continue
+            except Exception:
+                snap.skipped.append(SkippedItem(path=path, reason="unreadable"))
+                continue
+            items.append(
+                _Item(
+                    path=path,
+                    media_kind=kind,
+                    size_bytes=meta.size_bytes,
+                    capture_date=meta.capture_date,
+                    mtime=meta.mtime,
+                    latitude=meta.geo.latitude,
+                    longitude=meta.geo.longitude,
+                    signature="",
+                    fingerprint=ContentFingerprint(signature="", media_kind=kind),
+                )
+            )
+            if (i + 1) % self.settings.progress_emit_every == 0:
+                snap.emit(RunState.SCANNING, i + 1, len(entries), "reading metadata")
+        return items
+
+    def _fingerprint_all(
+        self, snap: RunSnapshot, config: RunConfig, items: list[_Item]
+    ) -> list[_Item]:
+        photo_fp = PillowFingerprinter()
+        video_fp = PyAVFingerprinter(sample_count=config.video_keyframe_sample_count)
+        out: list[_Item] = []
+        for i, it in enumerate(items):
+            try:
+                if it.media_kind is MediaKind.PHOTO:
+                    fp = photo_fp.fingerprint(it.path, it.media_kind)
+                else:
+                    fp = video_fp.fingerprint(it.path, it.media_kind)
+                it.signature = fp.signature
+                it.fingerprint = fp
+                out.append(it)
+            except UnsupportedFormat:
+                snap.skipped.append(SkippedItem(path=it.path, reason="unsupported"))
+            except Exception:
+                snap.skipped.append(SkippedItem(path=it.path, reason="unreadable"))
+            if (i + 1) % self.settings.progress_emit_every == 0:
+                snap.emit(RunState.DETECTING, i + 1, len(items), "fingerprinting")
+        snap.emit(RunState.DETECTING, len(items), len(items), "detection complete")
+        return out
+
+    def _plan(
+        self, snap: RunSnapshot, config: RunConfig, items: list[_Item]
+    ) -> tuple[list[DuplicateGroup], list[Operation], RunSummary, list[DuplicateGroupPreview]]:
+        root = Path(config.source_tree).resolve()
+        groups = form_duplicate_groups(items, config, _new_id)
+        operations = plan_operations(items, groups, config, root, self.gateway, self.geocoder)
+        validate_batch(operations, root, self.settings.allowed_roots, self.gateway)
+
+        # Elect keepers once (used for summary + previews; plan_operations elects
+        # independently but deterministically, so results agree).
+        group_previews: list[DuplicateGroupPreview] = []
+        for g in groups:
+            keeper = elect_keeper(g, config.retention_strategy)
+            group_previews.append(
+                DuplicateGroupPreview(
+                    group_id=g.group_id,
+                    fingerprint=g.signature,
+                    member_paths=[m.path for m in g.members],
+                    keeper_path=keeper.path,
+                    dupes=[m.path for m in g.members if m.path != keeper.path],
+                )
+            )
+        dupe_count = sum(len(g.members) - 1 for g in groups)
+        sidecar_exts = {e.lower() for e in config.sidecar_formats}
+        sidecar_count = sum(
+            1
+            for op in operations
+            if op.kind is OperationKind.MOVE
+            and Path(op.source).suffix.lower().lstrip(".") in sidecar_exts
+        )
+        summary = RunSummary(
+            duplicate_groups=len(groups),
+            dupes_to_quarantine=dupe_count,
+            keepers=len(groups),
+            unique_files=len(items) - dupe_count,
+            moves_planned=sum(1 for op in operations if op.kind is OperationKind.MOVE),
+            sidecars_planned=sidecar_count,
+        )
+        self.stores.set_run_state(snap.run_id, RunState.PREVIEWED, summary=summary)
+        return groups, operations, summary, group_previews

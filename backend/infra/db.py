@@ -1,0 +1,385 @@
+"""Combined Run + History persistence over one SQLite file via SQLAlchemy 2.x.
+
+The public ``SqliteStores`` API (17 methods) is signature-identical to the prior
+stdlib-sqlite3 implementation; SQL statements are preserved verbatim and executed
+through ``text()`` over a single thread-safe engine (``check_same_thread=False``
+because the run pipeline runs on a background thread). JSON-shaped columns stay
+TEXT and are (de)serialized here. Append-only (FR-37) and LIFO (FR-33/34) hold.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine.row import RowMapping
+
+from domain.model import (
+    BatchRecord,
+    BatchState,
+    DuplicateGroupPreview,
+    Operation,
+    OperationKind,
+    RunConfig,
+    RunPreview,
+    RunState,
+)
+from infra.models import Base
+
+_PRAGMAS = ("PRAGMA foreign_keys = ON", "PRAGMA journal_mode = WAL")
+
+_APPEND_ONLY_TRIGGER = """
+CREATE TRIGGER IF NOT EXISTS tr_no_update_operations
+BEFORE UPDATE ON operations
+BEGIN
+    SELECT RAISE(ABORT, 'operations are append-only (FR-37)');
+END
+"""
+
+
+def _set_pragmas(dbapi_conn: Any, _record: Any) -> None:
+    cur = dbapi_conn.cursor()
+    for pragma in _PRAGMAS:
+        cur.execute(pragma)
+    cur.close()
+
+
+def _row_to_operation(row: RowMapping) -> Operation:
+    return Operation(
+        seq=row["seq"],
+        kind=OperationKind(row["kind"]),
+        source=row["source"],
+        destination=row["destination"],
+        media_kind=row["media_kind"],
+        group_id=row["group_id"],
+        dupe_label=row["dupe_label"],
+        is_keeper=bool(row["is_keeper"]),
+        inverse_kind=OperationKind(row["inverse_kind"]),
+        inverse_source=row["inverse_source"],
+        inverse_destination=row["inverse_destination"],
+        dest_size_at_exec=row["dest_size_at_exec"],
+        dest_fingerprint_at_exec=row["dest_fingerprint_at_exec"],
+    )
+
+
+def _op_to_row(op: Operation, run_id: str, op_id: str, batch_id: str | None) -> dict:
+    return {
+        "operation_id": op_id,
+        "run_id": run_id,
+        "batch_id": batch_id,
+        "seq": op.seq,
+        "group_id": op.group_id,
+        "kind": op.kind.value,
+        "source": op.source,
+        "destination": op.destination,
+        "media_kind": op.media_kind.value,
+        "dupe_label": op.dupe_label,
+        "is_keeper": int(op.is_keeper),
+        "inverse_kind": op.inverse_kind.value,
+        "inverse_source": op.inverse_source,
+        "inverse_destination": op.inverse_destination,
+        "dest_size_at_exec": op.dest_size_at_exec,
+        "dest_fingerprint_at_exec": op.dest_fingerprint_at_exec,
+    }
+
+
+class SqliteStores:
+    """Run-plan + History persistence (§7, §8.6). One engine per instance."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = Path(db_path)
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._engine = create_engine(
+            f"sqlite:///{self._db_path}",
+            connect_args={"check_same_thread": False, "timeout": 30},
+            future=True,
+        )
+        event.listen(self._engine, "connect", _set_pragmas)
+        Base.metadata.create_all(self._engine)
+        with self._engine.begin() as c:
+            c.execute(text(_APPEND_ONLY_TRIGGER))
+
+    # ---- Run plan persistence (§9) -------------------------------------- #
+
+    def create_run(self, run_id: str, source_tree: str, config: RunConfig, created_at: str) -> None:
+        with self._engine.begin() as c:
+            c.execute(
+                text(
+                    "INSERT INTO runs(run_id, source_tree, config_json, state, created_at)"
+                    " VALUES (:run_id, :source_tree, :config_json, :state, :created_at)"
+                ),
+                {
+                    "run_id": run_id,
+                    "source_tree": source_tree,
+                    "config_json": config.model_dump_json(),
+                    "state": RunState.CREATED.value,
+                    "created_at": created_at,
+                },
+            )
+
+    def set_run_state(
+        self,
+        run_id: str,
+        state: RunState,
+        *,
+        summary: Any | None = None,
+        error: Any | None = None,
+        executed_at: str | None = None,
+    ) -> None:
+        with self._engine.begin() as c:
+            c.execute(
+                text(
+                    "UPDATE runs SET state=:state, summary_json=:summary_json, "
+                    "error_json=:error_json, executed_at=:executed_at WHERE run_id=:run_id"
+                ),
+                {
+                    "state": state.value,
+                    "summary_json": summary.model_dump_json() if summary else None,
+                    "error_json": error.model_dump_json() if error else None,
+                    "executed_at": executed_at,
+                    "run_id": run_id,
+                },
+            )
+
+    def get_run_state(self, run_id: str) -> str | None:
+        with self._engine.connect() as c:
+            row = (
+                c.execute(text("SELECT state FROM runs WHERE run_id=:run_id"), {"run_id": run_id})
+                .mappings()
+                .fetchone()
+            )
+            return row["state"] if row else None
+
+    def get_run(self, run_id: str) -> dict | None:
+        with self._engine.connect() as c:
+            row = (
+                c.execute(text("SELECT * FROM runs WHERE run_id=:run_id"), {"run_id": run_id})
+                .mappings()
+                .fetchone()
+            )
+            return dict(row) if row else None
+
+    def persist_preview(
+        self, run_id: str, groups: list[DuplicateGroupPreview], operations: list[Operation]
+    ) -> None:
+        with self._engine.begin() as c:
+            for g in groups:
+                c.execute(
+                    text(
+                        "INSERT INTO duplicate_groups(group_id, run_id, signature, keeper_path, "
+                        "member_paths, dupe_paths) VALUES (:group_id, :run_id, :signature, "
+                        ":keeper_path, :member_paths, :dupe_paths)"
+                    ),
+                    {
+                        "group_id": g.group_id,
+                        "run_id": run_id,
+                        "signature": g.fingerprint,
+                        "keeper_path": g.keeper_path,
+                        "member_paths": json.dumps(g.member_paths),
+                        "dupe_paths": json.dumps(g.dupes),
+                    },
+                )
+            for i, op in enumerate(operations):
+                c.execute(
+                    text(
+                        "INSERT INTO operations(operation_id, run_id, batch_id, seq, "
+                        "group_id, kind, source, destination, media_kind, dupe_label, "
+                        "is_keeper, inverse_kind, inverse_source, inverse_destination, "
+                        "dest_size_at_exec, dest_fingerprint_at_exec) VALUES ("
+                        ":operation_id, :run_id, :batch_id, :seq, :group_id, :kind, :source, "
+                        ":destination, :media_kind, :dupe_label, :is_keeper, :inverse_kind, "
+                        ":inverse_source, :inverse_destination, :dest_size_at_exec, "
+                        ":dest_fingerprint_at_exec)"
+                    ),
+                    _op_to_row(op, run_id, f"{run_id}-op-{i:05d}", None),
+                )
+
+    def set_preview(self, run_id: str, preview: RunPreview) -> None:
+        """Persist the full preview blob (restart-safe retrieval, FR-30/36)."""
+        with self._engine.begin() as c:
+            c.execute(
+                text("UPDATE runs SET preview_json=:preview_json WHERE run_id=:run_id"),
+                {"preview_json": preview.model_dump_json(), "run_id": run_id},
+            )
+
+    def get_preview(self, run_id: str) -> RunPreview | None:
+        with self._engine.connect() as c:
+            row = (
+                c.execute(
+                    text("SELECT preview_json FROM runs WHERE run_id=:run_id"), {"run_id": run_id}
+                )
+                .mappings()
+                .fetchone()
+            )
+            if row is None or row["preview_json"] is None:
+                return None
+            return RunPreview(**json.loads(row["preview_json"]))
+
+    def load_operations(self, run_id: str) -> list[Operation]:
+        with self._engine.connect() as c:
+            rows = (
+                c.execute(
+                    text("SELECT * FROM operations WHERE run_id=:run_id ORDER BY seq"),
+                    {"run_id": run_id},
+                )
+                .mappings()
+                .fetchall()
+            )
+            return [_row_to_operation(r) for r in rows]
+
+    def load_groups(self, run_id: str) -> list[DuplicateGroupPreview]:
+        with self._engine.connect() as c:
+            rows = (
+                c.execute(
+                    text("SELECT * FROM duplicate_groups WHERE run_id=:run_id"),
+                    {"run_id": run_id},
+                )
+                .mappings()
+                .fetchall()
+            )
+            return [
+                DuplicateGroupPreview(
+                    group_id=r["group_id"],
+                    fingerprint=r["signature"],
+                    member_paths=json.loads(r["member_paths"]),
+                    keeper_path=r["keeper_path"],
+                    dupes=json.loads(r["dupe_paths"]),
+                )
+                for r in rows
+            ]
+
+    def delete_run(self, run_id: str) -> None:
+        with self._engine.begin() as c:
+            c.execute(text("DELETE FROM runs WHERE run_id=:run_id"), {"run_id": run_id})
+
+    # ---- History (§8.6, FR-32/33/34/35/36/37) --------------------------- #
+
+    def append_batch(self, batch: BatchRecord, operations: list[Operation]) -> str:
+        """Append one executed batch atomically (FR-29/32). Returns batch_id."""
+        with self._engine.begin() as c:
+            c.execute(
+                text(
+                    "INSERT INTO batches(batch_id, run_id, seq, created_at, executed_at, state, "
+                    "undone_at, operations_json) VALUES (:batch_id, :run_id, :seq, :created_at, "
+                    ":executed_at, :state, :undone_at, :operations_json)"
+                ),
+                {
+                    "batch_id": batch.batch_id,
+                    "run_id": batch.run_id,
+                    "seq": batch.seq,
+                    "created_at": batch.created_at,
+                    "executed_at": batch.executed_at,
+                    "state": batch.state.value,
+                    "undone_at": batch.undone_at,
+                    "operations_json": json.dumps(
+                        [op.model_dump(mode="json") for op in operations]
+                    ),
+                },
+            )
+        return batch.batch_id
+
+    def next_batch_seq(self) -> int:
+        """Next globally-monotonic LIFO sequence number (FR-33/34)."""
+        with self._engine.connect() as c:
+            row = (
+                c.execute(text("SELECT COALESCE(MAX(seq), 0) AS m FROM batches"))
+                .mappings()
+                .fetchone()
+            )
+            return int(row["m"]) + 1
+
+    def latest_executed_batch_id(self) -> str | None:
+        with self._engine.connect() as c:
+            row = (
+                c.execute(
+                    text(
+                        "SELECT b.batch_id FROM batches b WHERE b.state='executed' "
+                        "AND NOT EXISTS (SELECT 1 FROM undo_events u WHERE u.batch_id=b.batch_id) "
+                        "ORDER BY b.seq DESC LIMIT 1"
+                    )
+                )
+                .mappings()
+                .fetchone()
+            )
+            return row["batch_id"] if row else None
+
+    def mark_undone(self, batch_id: str, at: str) -> None:
+        with self._engine.begin() as c:
+            c.execute(
+                text("INSERT INTO undo_events(batch_id, undone_at) VALUES (:batch_id, :at)"),
+                {"batch_id": batch_id, "at": at},
+            )
+            c.execute(
+                text("UPDATE batches SET state='undone', undone_at=:at WHERE batch_id=:batch_id"),
+                {"at": at, "batch_id": batch_id},
+            )
+
+    def get_batch(self, batch_id: str) -> BatchRecord | None:
+        with self._engine.connect() as c:
+            row = (
+                c.execute(
+                    text("SELECT * FROM batches WHERE batch_id=:batch_id"), {"batch_id": batch_id}
+                )
+                .mappings()
+                .fetchone()
+            )
+            if row is None:
+                return None
+            return self._row_to_batch(row)
+
+    def list_batches(
+        self, *, limit: int, offset: int, only_state: BatchState | None = None
+    ) -> list[BatchRecord]:
+        with self._engine.connect() as c:
+            if only_state is not None:
+                rows = (
+                    c.execute(
+                        text(
+                            "SELECT * FROM batches WHERE state=:state ORDER BY seq DESC "
+                            "LIMIT :limit OFFSET :offset"
+                        ),
+                        {"state": only_state.value, "limit": limit, "offset": offset},
+                    )
+                    .mappings()
+                    .fetchall()
+                )
+            else:
+                rows = (
+                    c.execute(
+                        text("SELECT * FROM batches ORDER BY seq DESC LIMIT :limit OFFSET :offset"),
+                        {"limit": limit, "offset": offset},
+                    )
+                    .mappings()
+                    .fetchall()
+                )
+            return [self._row_to_batch(r) for r in rows]
+
+    def total(self, only_state: BatchState | None = None) -> int:
+        with self._engine.connect() as c:
+            if only_state is not None:
+                row = (
+                    c.execute(
+                        text("SELECT COUNT(*) AS c FROM batches WHERE state=:state"),
+                        {"state": only_state.value},
+                    )
+                    .mappings()
+                    .fetchone()
+                )
+            else:
+                row = c.execute(text("SELECT COUNT(*) AS c FROM batches")).mappings().fetchone()
+            return int(row["c"])
+
+    def _row_to_batch(self, row: RowMapping) -> BatchRecord:
+        ops = [Operation(**o) for o in json.loads(row["operations_json"])]
+        return BatchRecord(
+            batch_id=row["batch_id"],
+            run_id=row["run_id"],
+            seq=row["seq"],
+            state=BatchState(row["state"]),
+            created_at=row["created_at"],
+            executed_at=row["executed_at"],
+            undone_at=row["undone_at"],
+            operations=ops,
+        )
