@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 from typing import Any
 
 from domain.model import ContentFingerprint, MediaKind, UnsupportedFormat
@@ -7,7 +8,9 @@ from domain.model import ContentFingerprint, MediaKind, UnsupportedFormat
 
 def _try_import(name: str) -> Any | None:
     try:
-        return __import__(name)
+        # import_module returns the named submodule itself (e.g. PIL.Image),
+        # unlike __import__ which returns the top-level package.
+        return importlib.import_module(name)
     except Exception:  # pragma: no cover — depends on host wheels
         return None
 
