@@ -71,6 +71,11 @@ class Settings(BaseModel):
     video_color_histogram_correlation: float = 0.95
     video_keyframe_sample_count: int = 10  # NFR-9
     progress_emit_every: int = 50  # FR-39
+    thumbnail_size: int = 240  # FR-40 (UI thumbnails)
+    frontend_dist: Path = Field(
+        default=Path(__file__).resolve().parent / "frontend" / "dist",
+        description="Built React SPA served at / (absent → SPA not served, API still works).",
+    )
 
 
 def load_settings() -> Settings:
@@ -96,4 +101,10 @@ def load_settings() -> Settings:
         video_color_histogram_correlation=_env_float("VIDEO_COLOR_HISTOGRAM_CORRELATION", 0.95),
         video_keyframe_sample_count=_env_int("VIDEO_KEYFRAME_SAMPLE_COUNT", 10),
         progress_emit_every=_env_int("PROGRESS_EMIT_EVERY", 50),
+        thumbnail_size=_env_int("THUMBNAIL_SIZE", 240),
+        frontend_dist=(
+            Path(fe_raw).expanduser()
+            if (fe_raw := os.environ.get("FRONTEND_DIST"))
+            else Path(__file__).resolve().parent / "frontend" / "dist"
+        ),
     )

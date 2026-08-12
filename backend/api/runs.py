@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any
@@ -45,25 +46,40 @@ def create_run(config: RunConfig) -> RunCreated:
     stores: SqliteStores = _STATE["stores"]
     clock: Clock = _STATE["clock"]
 
-    source = Path(config.source_tree)
-    if not source.is_absolute():
+    # Validate every source tree (FR-1) and the destination root (§8.3/§8.4).
+    for raw in config.source_trees:
+        src = Path(raw)
+        if not src.is_absolute():
+            raise InvalidSourceTree(
+                "source_tree must be an absolute path", details={"source_tree": raw}
+            )
+        if not src.exists() or not src.is_dir():
+            raise InvalidSourceTree(
+                "source_tree is not an existing directory", details={"source_tree": raw}
+            )
+        if not _under_allowed_root(src.resolve(), src.resolve(), settings.allowed_roots):
+            raise PathNotAllowed("source_tree outside ALLOWED_ROOTS", details={"source_tree": raw})
+
+    dest = config.destination_root or config.source_trees[0]
+    dest_path = Path(dest)
+    if not dest_path.is_absolute():
         raise InvalidSourceTree(
-            "source_tree must be an absolute path", details={"source_tree": config.source_tree}
+            "destination_root must be an absolute path", details={"destination_root": dest}
         )
-    if not source.exists() or not source.is_dir():
-        raise InvalidSourceTree(
-            "source_tree is not an existing directory",
-            details={"source_tree": config.source_tree},
-        )
-    if not _under_allowed_root(source.resolve(), source.resolve(), settings.allowed_roots):
+    if not _under_allowed_root(dest_path.resolve(), dest_path.resolve(), settings.allowed_roots):
         raise PathNotAllowed(
-            "source_tree outside ALLOWED_ROOTS", details={"source_tree": config.source_tree}
+            "destination_root outside ALLOWED_ROOTS", details={"destination_root": dest}
         )
 
     run_id = _new_id()
-    stores.create_run(run_id, config.source_tree, config, clock.now_utc_iso())
+    stores.create_run(run_id, config.source_trees[0], config, clock.now_utc_iso())
     jobs.submit(run_id, config)
-    return RunCreated(run_id=run_id, state=RunState.CREATED, source_tree=config.source_tree)
+    return RunCreated(
+        run_id=run_id,
+        state=RunState.CREATED,
+        source_tree=config.source_trees[0],
+        source_trees=config.source_trees,
+    )
 
 
 @router.get("/runs/{run_id}", tags=["runs"])
@@ -161,7 +177,8 @@ def confirm_run(
     stores.set_run_state(run_id, RunState.EXECUTING)
 
     operations = stores.load_operations(run_id)
-    root = Path(run["source_tree"]).resolve()
+    cfg = RunConfig(**json.loads(run["config_json"]))
+    root = Path(cfg.destination_root or cfg.source_trees[0]).resolve()
     # Re-validate before side effects (FR-28 AC1).
     try:
         validate_batch(operations, root, _STATE["settings"].allowed_roots, gateway)

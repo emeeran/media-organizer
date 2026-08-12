@@ -8,7 +8,7 @@
 
 CLAUDE_FLAGS := claude -p --permission-mode acceptEdits
 
-.PHONY: help setup domain reqs spec adr review code tests test run lint format clean all
+.PHONY: help setup domain reqs spec adr review code tests test run lint format clean all frontend-install frontend-build frontend-dev
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "SDD Pipeline — make targets:\n\n"} /^[a-zA-Z_-]+:.*##/ { printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -55,10 +55,19 @@ test: ## Run the backend test suite (auto-detects stack)
 	else echo "No recognized backend in backend/" >&2; exit 1; fi
 
 run: ## Start the dev server (auto-detects stack): py :8000 · node :3000 · go :8080
-	@if [ -f backend/pyproject.toml ]; then cd backend && uv run uvicorn app:app --reload --port 8000; \
+	@if [ -f backend/pyproject.toml ]; then cd backend && uv run uvicorn app:app --host 127.0.0.1 --reload --port 8000; \
 	elif [ -f backend/package.json ]; then cd backend && npx ts-node src/app.ts; \
 	elif [ -f backend/go.mod ]; then cd backend && go run ./cmd/api; \
 	else echo "No recognized backend in backend/" >&2; exit 1; fi
+
+frontend-install: ## Install the React frontend deps (backend/frontend)
+	cd backend/frontend && npm install --no-audit --no-fund
+
+frontend-build: ## Build the React frontend into backend/frontend/dist (served by FastAPI at /)
+	cd backend/frontend && npm run build
+
+frontend-dev: ## Vite dev server (:5173) — proxies API to the FastAPI loopback service on :8000
+	cd backend/frontend && npm run dev
 
 lint: ## Lint / typecheck (auto-detects stack)
 	@if [ -f backend/pyproject.toml ]; then cd backend && uv run ruff check .; \

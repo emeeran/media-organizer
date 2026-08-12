@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Any
 
 from fastapi import status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 _DEFAULT_PHOTO_FORMATS = ["jpg", "jpeg", "png", "heic", "webp"]  # FR-3 / A12
 _DEFAULT_VIDEO_FORMATS = ["mp4", "mov", "mkv", "avi", "m4v", "webm"]  # FR-3 / A12
@@ -90,6 +90,20 @@ class UnsupportedFormat(OrganizerError):
     http_status = status.HTTP_400_BAD_REQUEST
 
 
+class MediaUnsupported(OrganizerError):
+    """Thumbnail target is a video / non-image format (FR-40 AC5, §5.13)."""
+
+    code = "unsupported_media"
+    http_status = status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+
+
+class UnreadableMedia(OrganizerError):
+    """Thumbnail decode failed for an otherwise-allowed path (FR-40 AC4)."""
+
+    code = "unreadable"
+    http_status = status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
 class MediaKind(StrEnum):
     PHOTO = "photo"
     VIDEO = "video"
@@ -161,7 +175,28 @@ class RunConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    source_tree: str = Field(..., description="Absolute local directory to scan (FR-1).")
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_legacy_source_tree(cls, data: object) -> object:
+        """Accept the legacy single ``source_tree`` (str|list) as ``source_trees``.
+
+        Runs before ``extra="forbid"`` so ``RunConfig(source_tree=...)`` and the
+        JSON form ``{"source_tree": "/x"}`` keep working unchanged.
+        """
+        if isinstance(data, dict) and "source_trees" not in data and "source_tree" in data:
+            st = data["source_tree"]
+            data = {k: v for k, v in data.items() if k != "source_tree"}
+            data["source_trees"] = [st] if isinstance(st, str) else list(st)
+        return data
+
+    source_trees: list[str] = Field(
+        ..., min_length=1, description="Absolute directories to scan (FR-1)."
+    )
+    destination_root: str | None = Field(
+        default=None,
+        description="Output root for quarantined dupes + organization; "
+        "defaults to source_trees[0].",
+    )
     retention_strategy: RetentionStrategy = RetentionStrategy.ORIGINAL  # FR-12
     organization_mode: OrganizationMode = OrganizationMode.IN_PLACE  # FR-17
     date_granularity: DateGranularity = DateGranularity.MONTH  # FR-18, A7
@@ -245,7 +280,8 @@ class RunPreview(BaseModel):
     model_config = ConfigDict(extra="forbid")
     run_id: str
     state: RunState
-    source_tree: str
+    source_tree: str  # first scanned tree (display / back-compat)
+    source_trees: list[str]  # all scanned trees (FR-1)
     inventory_count: int  # admitted Media Items (FR-2/3/5)
     skipped: list[SkippedItem] = []  # unreadable/unsupported (FR-6, NFR-14)
     groups: list[DuplicateGroupPreview]  # zero or more (FR-9)
@@ -289,7 +325,8 @@ class RunCreated(BaseModel):
     model_config = ConfigDict(extra="forbid")
     run_id: str
     state: RunState
-    source_tree: str
+    source_tree: str  # first scanned tree (display / back-compat)
+    source_trees: list[str]  # all scanned trees (FR-1)
 
 
 class HistoryList(BaseModel):

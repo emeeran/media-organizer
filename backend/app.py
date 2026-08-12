@@ -9,12 +9,16 @@ infra logic lives in the package modules; this file only assembles them.
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from api.health import router as health_router
 from api.history import router as history_router
+from api.media import router as media_router
 from api.runs import router as runs_router
 from api.undo import router as undo_router
+from config import load_settings
 from domain.model import Error, OrganizerError
 from infra.runtime import initialize_state, lifespan
 
@@ -30,6 +34,7 @@ def create_app() -> FastAPI:
     application.include_router(runs_router)
     application.include_router(undo_router)
     application.include_router(history_router)
+    application.include_router(media_router)
 
     @application.exception_handler(OrganizerError)
     async def _organizer_error_handler(_request: Request, exc: OrganizerError) -> JSONResponse:
@@ -39,6 +44,21 @@ def create_app() -> FastAPI:
                 code=exc.code, message=exc.message, details=exc.details or None
             ).model_dump(),
         )
+
+    # Dev-only CORS for the Vite dev server (:5173). In production the SPA is
+    # served same-origin by FastAPI, so this is inert there.
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Serve the built SPA LAST, so API/doc routes match first. If the frontend
+    # has not been built (no dist/), the API still serves normally.
+    frontend_dist = load_settings().frontend_dist
+    if frontend_dist.exists():
+        application.mount("/", StaticFiles(directory=frontend_dist, html=True), name="spa")
 
     return application
 

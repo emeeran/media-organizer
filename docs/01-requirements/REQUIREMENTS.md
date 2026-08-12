@@ -77,12 +77,15 @@ semantics — see §8.
 ### 4.1 SD-2 · Scanning & Cataloging (BC-2)
 
 **FR-1 — Recursive Scan** *(origin: SD-2 / BC-2)*
-The system shall recursively traverse a specified Source Tree and enumerate every candidate Media
-Item (photo or video file) beneath it.
+The system shall recursively traverse one or more Source Trees (`source_trees`) and enumerate every
+candidate Media Item (photo or video file) beneath them; duplicate detection works **across** all
+listed trees.
 - **AC1:** Given a Source Tree containing files nested N directories deep, When a Scan is run,
   Then every file at every depth is enumerated.
 - **AC2:** Given an empty Source Tree, When a Scan is run, Then the inventory is empty and no error
   is raised.
+- **AC3:** Given two Source Trees each containing a copy of the same photo, When a Scan is run,
+  Then exactly one Duplicate Group spanning both trees is produced.
 
 **FR-2 — Supported-Format Admission** *(origin: SD-2 / BC-2; AG-1 invariant)*
 The system shall admit only Supported Formats into the inventory; unsupported files shall be
@@ -339,6 +342,18 @@ a caller can monitor a Run.
 - **AC:** Given a Run over a large tree, When Scan/Detect/Execute are in progress, Then a caller can
   observe which phase is active and that it has not stalled.
 
+**FR-40 — Thumbnail Preview for Organizer UI** *(origin: SD-2 / BC-2; amends §6)*
+The service may serve a **resized thumbnail** of an admitted media item to support a local organizer
+UI, provided the path is **under a configured `ALLOWED_ROOTS` entry** and the service is
+**loopback-only**. Full-size/original bytes and paths outside the allowlist are never served; this is
+a presentation concern, not a domain/cataloging concern.
+- **AC1:** Given an allowed photo under `ALLOWED_ROOTS`, When `GET /media/thumb?path=…&size=n`, Then
+  a `200` `image/jpeg` resized thumbnail is returned.
+- **AC2:** Given a path outside `ALLOWED_ROOTS`, Then the request is refused (`403`).
+- **AC3:** Given `ALLOWED_ROOTS` is empty, Then thumbnail requests are refused (`403`).
+- **AC4:** Given an unreadable/corrupt item, Then the request fails (`422`) without crashing.
+- **AC5:** Given a video or unsupported format, Then the request returns `415` (no thumbnail), not a crash.
+
 ---
 
 ## 5. Non-Functional Requirements
@@ -442,7 +457,7 @@ DOMAIN §1.1). Any later-stage artifact introducing them is non-compliant.
 
 | Negative requirement | Trace |
 | -------------------- | ----- |
-| No media viewing / preview-rendering / gallery / thumbnails as a domain concern. | DOMAIN §1.1 |
+| No media viewing / preview-rendering / gallery as a **domain** concern. (Carve-out: server-resized **thumbnails** for the local organizer UI are permitted via an `ALLOWED_ROOTS`-allowlisted, loopback-only endpoint — FR-40. Full-size bytes remain unserved.) | DOMAIN §1.1, FR-40 |
 | No editing / transcoding / resizing / format conversion of media content. | DOMAIN §1.1 |
 | No cloud sync / backup / sharing. | DOMAIN §1.1 |
 | No acquiring / importing from devices or cameras. | DOMAIN §1.1 |
@@ -494,6 +509,7 @@ DOMAIN §1.1). Any later-stage artifact introducing them is non-compliant.
 | FR-37 | SD-6 | BC-6 | — | (history integrity) |
 | FR-38 | SD-1..6 | BC-1..6 | — | (full pipeline) |
 | FR-39 | SD-1..6 | BC-1..6 | — | (observability) |
+| FR-40 | SD-2 | BC-2 | — | (organizer UI thumbnails) |
 | NFR-1 | SD-1 | BC-1 | Q1 | "high-precision" |
 | NFR-2 | SD-1 | BC-1 | Q1 | "high-precision" |
 | NFR-3 | SD-6 | BC-6 | Q7 | "undo function" |

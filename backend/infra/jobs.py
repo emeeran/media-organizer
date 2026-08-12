@@ -104,7 +104,7 @@ class JobManager:
             return self._runs.get(run_id)
 
     def submit(self, run_id: str, config: RunConfig) -> RunSnapshot:
-        snap = RunSnapshot(run_id=run_id, source_tree=config.source_tree)
+        snap = RunSnapshot(run_id=run_id, source_tree=config.source_trees[0])
         with self._lock:
             self._runs[run_id] = snap
         thread = threading.Thread(
@@ -133,7 +133,8 @@ class JobManager:
             preview = RunPreview(
                 run_id=snap.run_id,
                 state=RunState.PREVIEWED,
-                source_tree=config.source_tree,
+                source_tree=config.source_trees[0],
+                source_trees=config.source_trees,
                 inventory_count=len(items),
                 skipped=list(snap.skipped),
                 groups=group_previews,
@@ -167,7 +168,9 @@ class JobManager:
         entries: list[tuple[str, MediaKind]] = []
         visited: set[str] = set()
 
-        for dirpath, names in self.gateway.walk(config.source_tree):
+        for dirpath, names in (
+            pair for source in config.source_trees for pair in self.gateway.walk(source)
+        ):
             try:
                 real_dir = str(Path(dirpath).resolve())
             except (OSError, RuntimeError):
@@ -249,7 +252,7 @@ class JobManager:
     def _plan(
         self, snap: RunSnapshot, config: RunConfig, items: list[_Item]
     ) -> tuple[list[DuplicateGroup], list[Operation], RunSummary, list[DuplicateGroupPreview]]:
-        root = Path(config.source_tree).resolve()
+        root = Path(config.destination_root or config.source_trees[0]).resolve()
         groups = form_duplicate_groups(items, config, _new_id)
         operations = plan_operations(items, groups, config, root, self.gateway, self.geocoder)
         validate_batch(operations, root, self.settings.allowed_roots, self.gateway)

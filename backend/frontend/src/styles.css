@@ -1,0 +1,85 @@
+:root {
+  --bg: #0f1115;
+  --panel: #171a21;
+  --panel-2: #1f2430;
+  --ink: #e7ecf3;
+  --muted: #8a93a3;
+  --accent: #4c8dff;
+  --good: #3fb37f;
+  --warn: #d9a400;
+  --bad: #e0566b;
+  --border: #2a313d;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+.app { max-width: 1000px; margin: 0 auto; padding: 24px 20px 80px; }
+header h1 { margin: 0 0 4px; font-size: 22px; }
+.muted { color: var(--muted); }
+.error { background: #3a1620; border: 1px solid var(--bad); color: #ffd7de; padding: 10px 12px; border-radius: 8px; margin: 16px 0; }
+
+/* form */
+.run-form { display: flex; flex-direction: column; gap: 10px; background: var(--panel); border: 1px solid var(--border); padding: 14px; border-radius: 10px; margin-top: 16px; }
+.form-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.field.grow { flex: 2 1 260px; }
+.field.checkbox { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); }
+.field input[type="text"], .field select {
+  background: var(--panel-2); color: var(--ink); border: 1px solid var(--border);
+  border-radius: 6px; padding: 8px 10px; font-size: 14px; min-width: 120px;
+}
+.field input[type="text"] { min-width: 240px; }
+.field textarea { background: var(--panel-2); color: var(--ink); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 14px; font-family: inherit; min-width: 240px; resize: vertical; }
+button {
+  background: var(--accent); color: white; border: none; border-radius: 6px;
+  padding: 9px 14px; font-size: 14px; cursor: pointer; font-weight: 600;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--bad); }
+
+/* status */
+.status { margin: 16px 0; color: var(--accent); font-weight: 600; }
+
+/* summary */
+.summary { display: flex; flex-wrap: wrap; gap: 18px; background: var(--panel); border: 1px solid var(--border); padding: 12px 16px; border-radius: 8px; margin: 16px 0; }
+.summary b { font-size: 18px; }
+.results h2 { font-size: 15px; margin: 22px 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+
+/* groups */
+.groups { display: flex; flex-direction: column; gap: 14px; }
+.group { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.group header { padding: 8px 14px; background: var(--panel-2); font-size: 13px; color: var(--muted); }
+.members { display: flex; flex-wrap: wrap; gap: 14px; padding: 14px; }
+.member { width: 150px; display: flex; flex-direction: column; gap: 6px; }
+.member img, .thumb-placeholder { width: 150px; height: 150px; object-fit: cover; border-radius: 8px; background: var(--panel-2); border: 2px solid transparent; }
+.member.keeper img { border-color: var(--good); }
+.member.dupe img { border-color: var(--warn); }
+.thumb-placeholder { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 28px; }
+.member-meta { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.badge { font-weight: 700; font-size: 10px; letter-spacing: 0.06em; }
+.member.keeper .badge { color: var(--good); }
+.member.dupe .badge { color: var(--warn); }
+.path { color: var(--ink); word-break: break-all; }
+.dest { color: var(--muted); word-break: break-all; }
+
+/* skipped + history */
+.skipped { margin-top: 16px; }
+.skipped ul, .history ul { list-style: none; padding: 0; margin: 8px 0; }
+.skipped li { font-size: 12px; color: var(--muted); padding: 2px 0; }
+code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
+.history { margin-top: 28px; border-top: 1px solid var(--border); padding-top: 16px; }
+.history button { background: var(--panel-2); border: 1px solid var(--border); }
+.state { font-weight: 700; text-transform: uppercase; font-size: 11px; }
+.state.executed { color: var(--good); }
+.state.undone { color: var(--warn); }
+.state.superseded { color: var(--muted); }
+
+.actions { display: flex; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
+.last-batch { margin-top: 14px; color: var(--muted); }

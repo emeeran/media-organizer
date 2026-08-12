@@ -52,7 +52,8 @@ decision, the section that specifies it, and the requirements it satisfies.
 ### 2.1 Deployment model (resolves Q16 / CQ4)
 
 The product is a **local FastAPI HTTP service** that operates on **local filesystem paths**. The
-client supplies a `source_tree` (an absolute local directory); the server scans, detects, plans,
+client supplies one or more `source_trees` (absolute local directories; optionally a
+`destination_root` for output) ; the server scans, detects, plans,
 and (on confirm) mutates that local tree. There is no media upload, no object storage, no cloud
 sync (REQUIREMENTS §6). All long-running work is asynchronous: `POST /runs` returns immediately
 with a `run_id`; the client observes progress via polling or Server-Sent Events (FR-39) and
@@ -257,7 +258,9 @@ class RunConfig(BaseModel):
     """Per-Run options. All have documented defaults (NFR-10 minimal surface)."""
     model_config = ConfigDict(extra="forbid")
 
-    source_tree: str = Field(..., description="Absolute local directory to scan (FR-1).")
+    source_trees: list[str] = Field(..., min_length=1,
+                                    description="Absolute directories to scan (FR-1).")
+    destination_root: str | None = None  # output root; defaults to source_trees[0] (§8.3/§8.4)
     retention_strategy: RetentionStrategy = RetentionStrategy.ORIGINAL   # FR-12
     organization_mode: OrganizationMode = OrganizationMode.IN_PLACE      # FR-17
     date_granularity: DateGranularity = DateGranularity.MONTH            # FR-18, A7
@@ -534,6 +537,21 @@ components:
     ProgressEvent:  { $ref: "§4.4" }
     Error:          { $ref: "§4.4" }
 ```
+
+### 5.13 `GET /media/thumb` — resized thumbnail (FR-40, §13 carve-out)
+
+Server-resized JPEG thumbnail of a local file, for the organizer UI. **Security:** the path must
+resolve under a configured `ALLOWED_ROOTS` entry; an empty allowlist is refused. Serves only resized
+bytes (never full-size originals), loopback-only (§2.1), with `Cache-Control: private, max-age=300`.
+
+- **Query params:** `path` (absolute local path), `size` (max dimension px; default
+  `Settings.thumbnail_size`).
+- **Responses:**
+  - `200 OK` → `image/jpeg` (resized thumbnail).
+  - `403 Forbidden` → `Error` (`code: path_not_allowed` — path outside `ALLOWED_ROOTS`, or
+    `ALLOWED_ROOTS` empty).
+  - `415 Unsupported Media Type` → `Error` (`code: unsupported` — video / non-image format).
+  - `422 Unprocessable Entity` → `Error` (`code: unreadable` — decode failure).
 
 ---
 
@@ -849,8 +867,10 @@ Applied to **retained files only** (Keepers + unique non-duplicate files) when `
 (FR-21, A10); Duplicates are always quarantined regardless of mode (FR-20/21). `InPlace` leaves
 all retained files where they are (FR-20 AC).
 
-Destination root = `source_tree` (organized trees are created beneath the Source Tree root, so the
-library stays self-contained and paths remain rooted — FR-5).
+Destination root = `destination_root` (defaults to `source_trees[0]`); organized trees and the
+quarantine directory are created beneath it, so paths remain rooted — FR-5. When scanning multiple
+`source_trees`, all quarantined dupes and ByDate/ByLocation output go into this single root
+(cross-tree duplicates are still detected, since grouping is fingerprint-based).
 
 - **`ByDate` (FR-18, A7):** derive the **local civil date** from `capture_date` (mtime fallback).
   Bucket path:
@@ -1036,6 +1056,10 @@ the calibration harness so they become testable.
   external-capable component is the geocoder, which is **bundled offline** (no network call) — so
   there is no egress of content, metadata, or paths. A test asserts no outbound sockets are opened
   during a full Run (NFR-7 AC).
+- **Thumbnail serving (FR-40, §13 carve-out):** `GET /media/thumb` serves only server-**resized**
+  JPEGs (never original bytes) of files that resolve under a non-empty `ALLOWED_ROOTS`; an empty
+  allowlist is refused (`403`). Reachable only over loopback (above). `Cache-Control: private,
+  max-age=300`. This is the sole pixel-serving surface and exists only to support the local UI.
 - **Atomicity & reversibility (NFR-3, FR-29/35):** batches are validated collision-free and
   invertible; execute is transactional with rollback; undo verifies the undo-safety fingerprint
   before reverting (FR-35).
@@ -1050,8 +1074,10 @@ the calibration harness so they become testable.
 
 To keep later stages compliant, the following are explicitly **out of scope** and must not appear:
 
-- **No media viewing/gallery/thumbnail rendering** as a domain concern (no endpoints serve pixel
-  data; `GET /runs` returns paths and metadata only).
+- **No media viewing/gallery as a *domain* concern** — detection, history, and the API return paths
+  and metadata only. **Carve-out (FR-40):** a single allowlisted, loopback-only `GET /media/thumb`
+  endpoint serves server-**resized** thumbnails of files under `ALLOWED_ROOTS` for the local
+  organizer UI; it never serves full-size/original bytes or paths outside the allowlist.
 - **No editing/transcoding/resizing/format conversion** — moves and renames only; the decoder is
   used solely to compute fingerprints and read metadata, never to write media.
 - **No cloud sync/backup/sharing** and **no device import** — the library pre-exists on local disk.
@@ -1078,6 +1104,7 @@ Every `FR-x` / `NFR-x` is implemented by ≥ 1 section above.
 | FR-8 | §8.1.1/8.1.3 (two-stage matcher) | FR-37 | §7.1/§7.2 (append-only) |
 | FR-9 | §8.1.3 (group formation) | FR-38 | §2.3, §9 (orchestration) |
 | FR-10 | §8.1.2 (video signature) | FR-39 | §5.4, §9 (`ProgressEvent`) |
+| FR-40 | §5.13 (thumbnail preview, organizer UI) | | |
 | FR-11 | §8.1.4, §3.3 (determinism) | NFR-1 | §8.1 (precision matcher), §11 |
 | FR-12 | §8.2 (one Keeper) | NFR-2 | §8.1, §11 (recall ≥ 95 %) |
 | FR-13 | §8.2 (`Original`) | NFR-3 | §8.5/§8.6 (reversibility) |
