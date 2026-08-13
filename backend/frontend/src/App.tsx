@@ -354,7 +354,7 @@ export default function App() {
             <img src="/media_org_logo.png" alt="Media Organizer" />
             <div className="titles">
               <h1>Media Organizer</h1>
-              <p className="version">Version 0.4.0</p>
+              <p className="version">Version 0.4.1</p>
             </div>
           </div>
         </div>

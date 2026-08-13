@@ -6,7 +6,7 @@ export default function About() {
         <img src="/media_org_logo.png" alt="Media Organizer" />
         <div>
           <h1>Media Organizer</h1>
-          <p className="version">Version 0.4.0</p>
+          <p className="version">Version 0.4.1</p>
           <p className="muted">
             A precision-first, fully local duplicate photo &amp; video organizer. Scan folders, find
             content-equivalent duplicates, keep the best, quarantine the rest — with a
