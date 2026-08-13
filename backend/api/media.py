@@ -3,10 +3,14 @@
 Serves server-resized JPEG thumbnails of files that resolve under a non-empty
 ``ALLOWED_ROOTS``, loopback-only. Never serves full-size bytes or paths outside
 the allowlist. Pillow is imported lazily so the app still imports without wheels.
+
+Generated thumbnails are cached on disk (keyed by path + mtime + size) so repeat
+browses don't re-decode; a changed source (new mtime) misses and regenerates.
 """
 
 from __future__ import annotations
 
+import hashlib
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Any
@@ -35,6 +39,16 @@ def _under_any_allowed_root(resolved: Path, allowed_roots: list[str]) -> bool:
     return False
 
 
+def _cache_path(settings: Any, resolved: Path, mtime: float, target: int) -> Path | None:
+    """On-disk thumbnail cache location keyed by path+mtime+size (best-effort)."""
+    try:
+        cache_dir = Path(settings.history_db_path).parent / "thumbs"
+    except (AttributeError, TypeError):
+        return None
+    key = hashlib.sha1(f"{resolved}|{mtime}|{target}".encode()).hexdigest()[:16]
+    return cache_dir / f"{key}.jpg"
+
+
 @router.get("/media/thumb", tags=["media"])
 def media_thumb(
     path: Annotated[str, Query(description="Absolute local path of a media item (FR-40).")],
@@ -53,11 +67,29 @@ def media_thumb(
     if resolved.suffix.lower().lstrip(".") in video_exts:
         raise MediaUnsupported("video thumbnails are not supported", details={"path": path})
 
+    target = size or settings.thumbnail_size
+
+    # Disk-cache hit (keyed on source mtime → stale-safe). Best-effort: any FS
+    # error just falls through to a fresh decode.
+    cache: Path | None = None
+    try:
+        cache = _cache_path(settings, resolved, resolved.stat().st_mtime, target)
+    except OSError:
+        pass
+    if cache is not None and cache.exists():
+        try:
+            return Response(
+                content=cache.read_bytes(),
+                media_type="image/jpeg",
+                headers={"Cache-Control": "private, max-age=3600"},
+            )
+        except OSError:
+            pass  # corrupt/unreadable cache entry → regenerate
+
     image_module = _try_import("PIL.Image")
     if image_module is None:  # pragma: no cover — host without the wheel
         raise MediaUnsupported("Pillow not installed; thumbnail unavailable")
 
-    target = size or settings.thumbnail_size
     try:
         with image_module.open(resolved) as img:
             img = img.convert("RGB")
@@ -68,8 +100,16 @@ def media_thumb(
     except Exception as exc:  # decode failure → 422 (FR-40 AC4), never a 500
         raise UnreadableMedia("thumbnail decode failed", details={"path": path}) from exc
 
+    # Write-through (best-effort); concurrent writes of the same key are idempotent.
+    if cache is not None:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_bytes(data)
+        except OSError:
+            pass
+
     return Response(
         content=data,
         media_type="image/jpeg",
-        headers={"Cache-Control": "private, max-age=300"},
+        headers={"Cache-Control": "private, max-age=3600"},
     )

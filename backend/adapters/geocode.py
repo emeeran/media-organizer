@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import threading
 from math import asin, cos, radians, sin
-
-import reverse_geocoder as _rg
+from typing import Any
 
 from domain.model import Place
 
@@ -18,21 +18,35 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 class OfflineGeocoder:
     """Offline reverse geocoder (CQ1, NFR-6/NFR-7).
 
-    Backed by the bundled ``reverse_geocoder`` dataset (geonames cities, shipped
-    in the package — no download, no network call ever made, NFR-7). Returns a
-    ``Place`` (city + region/admin1 + country) or ``None`` when the nearest city
-    is farther than ``MAX_DISTANCE_KM`` away, so far-from-anything points resolve
-    to the ``_unknown_location`` bucket (FR-19 AC2) rather than a fabricated place.
+    Backed by the bundled ``reverse_geocoder`` dataset (geonames cities — no
+    download, no network call ever made, NFR-7). Returns a ``Place``
+    (city + region/admin1 + country) or ``None`` when the nearest city is farther
+    than ``MAX_DISTANCE_KM`` (so far-from-anything points resolve to the
+    ``_unknown_location`` bucket, FR-19 AC2, rather than a fabricated place).
+
+    The reverse_geocoder import (which pulls scipy) and the ~1s geonames-CSV
+    KDTree build are **deferred to first use** — startup pays nothing unless a
+    run actually geocodes (ByLocation / rename-by-location). Thread-safe.
     """
 
     MAX_DISTANCE_KM = 50.0
 
     def __init__(self) -> None:
-        # verbose=False suppresses the one-time "Loading formatted geocoded file…" print.
-        self._geocoder = _rg.RGeocoder(verbose=False)
+        self._geocoder: Any = None
+        self._lock = threading.Lock()
+
+    def _resolve(self) -> Any:
+        """Import + build the reverse_geocoder KDTree on first use (once)."""
+        if self._geocoder is None:
+            with self._lock:
+                if self._geocoder is None:
+                    import reverse_geocoder as _rg  # heavy: pulls scipy + CSV
+
+                    self._geocoder = _rg.RGeocoder(verbose=False)
+        return self._geocoder
 
     def reverse_place(self, latitude: float, longitude: float) -> Place | None:
-        result = self._geocoder.query([(latitude, longitude)])[0]
+        result = self._resolve().query([(latitude, longitude)])[0]
         if (
             _haversine_km(latitude, longitude, float(result["lat"]), float(result["lon"]))
             > self.MAX_DISTANCE_KM

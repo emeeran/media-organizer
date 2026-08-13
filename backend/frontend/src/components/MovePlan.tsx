@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { RunPreview } from "../types";
 
 const basename = (p: string) => p.split("/").pop() || p;
@@ -18,7 +19,7 @@ interface Props {
 
 /** Organization view of a previewed run: where each file goes. Per group, the
  * keeper (stays, or its organized destination) and each dupe's move target. */
-export default function MovePlan({ preview }: Props) {
+function MovePlan({ preview }: Props) {
   if (preview.groups.length === 0) {
     return <p className="muted empty-inline">No moves planned — every file is unique.</p>;
   }
@@ -81,3 +82,5 @@ export default function MovePlan({ preview }: Props) {
     </div>
   );
 }
+
+export default memo(MovePlan);

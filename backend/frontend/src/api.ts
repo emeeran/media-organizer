@@ -42,6 +42,39 @@ export const createRun = (cfg: RunConfig): Promise<RunCreated> =>
 export const getRun = (id: string): Promise<RunPreview | ProgressPayload> =>
   fetch(base + `/runs/${encodeURIComponent(id)}`).then(asJson<RunPreview | ProgressPayload>);
 
+/**
+ * Stream live run progress over SSE (GET /runs/{id}/events) instead of polling.
+ * Progress events arrive as `data:` messages; the server sends a terminal
+ * `end` event (then closes) when the run reaches a terminal state — at which
+ * point the caller should fetch the final RunPreview once via getRun().
+ */
+export const streamRun = (
+  id: string,
+  onProgress: (p: ProgressPayload) => void,
+  onDone: () => void,
+): EventSource => {
+  const es = new EventSource(base + `/runs/${encodeURIComponent(id)}/events`);
+  es.onmessage = (e) => {
+    try {
+      onProgress(JSON.parse(e.data) as ProgressPayload);
+    } catch {
+      /* ignore malformed keepalive/ping lines */
+    }
+  };
+  es.addEventListener("end", () => {
+    es.close();
+    onDone();
+  });
+  es.onerror = () => {
+    // Only treat a truly-closed stream as terminal; transient blips reconnect.
+    if (es.readyState === EventSource.CLOSED) {
+      es.close();
+      onDone();
+    }
+  };
+  return es;
+};
+
 export const confirmRun = (id: string): Promise<BatchRecord> =>
   fetch(base + `/runs/${encodeURIComponent(id)}/confirm`, {
     method: "POST",
@@ -75,3 +108,13 @@ export const listHistory = (
 
 export const thumbUrl = (path: string, size = 256): string =>
   base + `/media/thumb?path=${encodeURIComponent(path)}&size=${size}`;
+
+export interface AppSettings {
+  allowed_roots: string[];
+  thumbnail_size: number;
+  history_db_path: string;
+}
+
+/** Read-only runtime settings (allowed_roots, etc.) for the Settings tab (#18). */
+export const getSettings = (): Promise<AppSettings> =>
+  fetch(base + "/settings").then(asJson<AppSettings>);

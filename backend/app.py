@@ -17,6 +17,7 @@ from api.health import router as health_router
 from api.history import router as history_router
 from api.media import router as media_router
 from api.runs import router as runs_router
+from api.settings import router as settings_router
 from api.undo import router as undo_router
 from config import load_settings
 from domain.model import Error, OrganizerError
@@ -35,6 +36,7 @@ def create_app() -> FastAPI:
     application.include_router(undo_router)
     application.include_router(history_router)
     application.include_router(media_router)
+    application.include_router(settings_router)
 
     @application.exception_handler(OrganizerError)
     async def _organizer_error_handler(_request: Request, exc: OrganizerError) -> JSONResponse:

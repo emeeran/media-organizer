@@ -17,6 +17,7 @@ class Base(DeclarativeBase):
 
 class RunRow(Base):
     __tablename__ = "runs"
+    __table_args__ = (Index("ix_runs_created", "created_at"),)
 
     run_id: Mapped[str] = mapped_column(primary_key=True)
     source_tree: Mapped[str] = mapped_column(nullable=False)
@@ -89,6 +90,7 @@ class OperationRow(Base):
 
 class BatchRow(Base):
     __tablename__ = "batches"
+    __table_args__ = (Index("ix_batches_state", "state"),)
 
     batch_id: Mapped[str] = mapped_column(primary_key=True)
     run_id: Mapped[str] = mapped_column(

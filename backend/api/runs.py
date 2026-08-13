@@ -294,6 +294,7 @@ def discard_run(run_id: str) -> Response:
         raise NotFound("unknown run", details={"run_id": run_id})
     if RunState(run["state"]) is RunState.EXECUTED:
         raise AlreadyExecuted("run already executed; use undo to revert")
+    jobs.cancel(run_id)  # signal a running pipeline to abort (#12); no-op if finished
     stores.delete_run(run_id)
     snap = jobs.snapshot(run_id)
     if snap is not None:

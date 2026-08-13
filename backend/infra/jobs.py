@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any
@@ -36,6 +39,21 @@ from infra.db import SqliteStores
 from infra.ids import new_id as _new_id
 
 
+class _Cancelled(Exception):
+    """Raised inside the pipeline when the user cancels a running scan (#12)."""
+
+
+# Cap parallelism for the I/O + decode-bound scan phases. Pillow/PyAV release
+# the GIL during decode, so threads give real speedup on multicore hosts.
+def _worker_count() -> int:
+    return max(1, min(8, (os.cpu_count() or 4) - 1))
+
+
+# Progress is emitted at most every this often (smooth UI on large libraries)
+# but at least every ``Settings.progress_emit_every`` items (so tiny runs tick).
+_EMIT_INTERVAL_S = 0.25
+
+
 @dataclass
 class RunSnapshot:
     """In-memory view of a Run for polling + SSE (FR-39)."""
@@ -56,6 +74,7 @@ class RunSnapshot:
     config: RunConfig | None = None
     events: list[ProgressEvent] = field(default_factory=list)
     skipped: list[SkippedItem] = field(default_factory=list)
+    cancel_requested: bool = False  # set by JobManager.cancel (#12)
     lock: threading.RLock = field(default_factory=threading.RLock)
 
     def emit(self, phase: RunState, current: int, total: int | None, message: str | None) -> None:
@@ -105,10 +124,20 @@ class JobManager:
         self.clock = clock
         self._runs: dict[str, RunSnapshot] = {}
         self._lock = threading.Lock()
+        self._workers = _worker_count()
 
     def snapshot(self, run_id: str) -> RunSnapshot | None:
         with self._lock:
             return self._runs.get(run_id)
+
+    def cancel(self, run_id: str) -> bool:
+        """Request cancellation of a running scan (#12). The pipeline thread
+        notices the flag at the next item boundary and finalizes as DISCARDED."""
+        snap = self.snapshot(run_id)
+        if snap is None:
+            return False
+        snap.cancel_requested = True
+        return True
 
     def submit(self, run_id: str, config: RunConfig) -> RunSnapshot:
         snap = RunSnapshot(run_id=run_id, source_tree=config.source_trees[0])
@@ -153,6 +182,11 @@ class JobManager:
                 snap.preview = preview
                 snap.state = RunState.PREVIEWED
             snap.emit(RunState.PREVIEWED, len(items), len(items), "preview ready")
+        except _Cancelled:
+            with snap.lock:
+                snap.state = RunState.DISCARDED
+            self.stores.set_run_state(snap.run_id, RunState.DISCARDED)
+            snap.emit(RunState.DISCARDED, snap.current, snap.total, "cancelled")
         except Exception as exc:  # pragma: no cover — defensive
             err = Error(code="run_failed", message=str(exc))
             with snap.lock:
@@ -202,57 +236,116 @@ class JobManager:
         snap.emit(RunState.SCANNING, len(entries), len(entries), "scan complete")
         return self._extract_metadata(snap, entries, reader)
 
+    def _gather(
+        self,
+        snap: RunSnapshot,
+        phase: RunState,
+        total: int,
+        items: list,
+        work,
+        msg: str,
+    ) -> list:
+        """Run ``work(item) -> result | None`` over ``items`` (parallel when
+        ``self._workers > 1``), preserving input order. ``work`` must not raise
+        (it handles its own errors → None). Honors cancel; emits adaptive progress
+        over the completed count. Results include None entries for skipped items.
+        """
+        every = self.settings.progress_emit_every
+        last_emit = 0.0
+
+        def _emit(done: int) -> None:
+            nonlocal last_emit
+            now = time.monotonic()
+            if now - last_emit >= _EMIT_INTERVAL_S or done % every == 0:
+                snap.emit(phase, done, total, msg)
+                last_emit = now
+
+        if self._workers <= 1 or len(items) <= 1:
+            out: list = []
+            for i, it in enumerate(items):
+                if snap.cancel_requested:
+                    raise _Cancelled()
+                out.append(work(it))
+                _emit(i + 1)
+            return out
+
+        results: dict[int, Any] = {}
+        with ThreadPoolExecutor(max_workers=self._workers) as ex:
+            future_to_idx = {ex.submit(work, it): idx for idx, it in enumerate(items)}
+            for fut in as_completed(future_to_idx):
+                if snap.cancel_requested:
+                    for f in future_to_idx:
+                        f.cancel()
+                    raise _Cancelled()
+                idx = future_to_idx[fut]
+                results[idx] = fut.result()  # work must not raise
+                _emit(len(results))
+        return [results[i] for i in range(len(items))]
+
     def _extract_metadata(
         self, snap: RunSnapshot, entries: list[tuple[str, MediaKind]], reader: MetadataReader
     ) -> list[_Item]:
-        items: list[_Item] = []
-        for i, (path, kind) in enumerate(entries):
+        """Read metadata for each admitted entry in parallel (I/O-bound). Order is
+        preserved; per-entry failures become SkippedItem entries (#3, #12)."""
+
+        def _one(entry: tuple[str, MediaKind]) -> _Item | None:
+            path, kind = entry
             try:
                 meta = reader.read(path, kind)
             except UnsupportedFormat:
                 snap.skipped.append(SkippedItem(path=path, reason="unsupported"))
-                continue
+                return None
             except Exception:
                 snap.skipped.append(SkippedItem(path=path, reason="unreadable"))
-                continue
-            items.append(
-                _Item(
-                    path=path,
-                    media_kind=kind,
-                    size_bytes=meta.size_bytes,
-                    capture_date=meta.capture_date,
-                    mtime=meta.mtime,
-                    latitude=meta.geo.latitude,
-                    longitude=meta.geo.longitude,
-                    signature="",
-                    fingerprint=ContentFingerprint(signature="", media_kind=kind),
-                )
+                return None
+            return _Item(
+                path=path,
+                media_kind=kind,
+                size_bytes=meta.size_bytes,
+                capture_date=meta.capture_date,
+                mtime=meta.mtime,
+                latitude=meta.geo.latitude,
+                longitude=meta.geo.longitude,
+                signature="",
+                fingerprint=ContentFingerprint(signature="", media_kind=kind),
             )
-            if (i + 1) % self.settings.progress_emit_every == 0:
-                snap.emit(RunState.SCANNING, i + 1, len(entries), "reading metadata")
+
+        results = self._gather(
+            snap, RunState.SCANNING, len(entries), entries, _one, "reading metadata"
+        )
+        items = [r for r in results if r is not None]
+        snap.emit(RunState.SCANNING, len(items), len(entries), "metadata complete")
         return items
 
     def _fingerprint_all(
         self, snap: RunSnapshot, config: RunConfig, items: list[_Item]
     ) -> list[_Item]:
-        photo_fp = PillowFingerprinter()
-        video_fp = PyAVFingerprinter(sample_count=config.video_keyframe_sample_count)
-        out: list[_Item] = []
-        for i, it in enumerate(items):
+        """Fingerprint each item in parallel (decode-bound; Pillow/PyAV release the
+        GIL). A fresh fingerprinter is created per call to avoid shared mutable
+        state across threads (#3)."""
+
+        sample_count = config.video_keyframe_sample_count
+
+        def _one(it: _Item) -> _Item | None:
             try:
                 if it.media_kind is MediaKind.PHOTO:
-                    fp = photo_fp.fingerprint(it.path, it.media_kind)
+                    fp = PillowFingerprinter().fingerprint(it.path, it.media_kind)
                 else:
-                    fp = video_fp.fingerprint(it.path, it.media_kind)
-                it.signature = fp.signature
-                it.fingerprint = fp
-                out.append(it)
+                    fp = PyAVFingerprinter(sample_count=sample_count).fingerprint(
+                        it.path, it.media_kind
+                    )
             except UnsupportedFormat:
                 snap.skipped.append(SkippedItem(path=it.path, reason="unsupported"))
+                return None
             except Exception:
                 snap.skipped.append(SkippedItem(path=it.path, reason="unreadable"))
-            if (i + 1) % self.settings.progress_emit_every == 0:
-                snap.emit(RunState.DETECTING, i + 1, len(items), "fingerprinting")
+                return None
+            it.signature = fp.signature
+            it.fingerprint = fp
+            return it
+
+        results = self._gather(snap, RunState.DETECTING, len(items), items, _one, "fingerprinting")
+        out = [r for r in results if r is not None]
         snap.emit(RunState.DETECTING, len(items), len(items), "detection complete")
         return out
 

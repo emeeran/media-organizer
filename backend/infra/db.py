@@ -104,6 +104,17 @@ class SqliteStores:
             # Forward-migration: add the members_json column (UI #7) to any
             # pre-existing duplicate_groups table (create_all only adds tables).
             self._ensure_column(c, "duplicate_groups", "members_json", "TEXT")
+            # Hot-query indexes (idempotent; fresh DBs also get them via create_all).
+            self._ensure_index(
+                c,
+                "ix_batches_state",
+                "CREATE INDEX IF NOT EXISTS ix_batches_state ON batches(state)",
+            )
+            self._ensure_index(
+                c,
+                "ix_runs_created",
+                "CREATE INDEX IF NOT EXISTS ix_runs_created ON runs(created_at)",
+            )
 
     @staticmethod
     def _ensure_column(c: Any, table: str, column: str, decl: str) -> None:
@@ -111,6 +122,11 @@ class SqliteStores:
         existing = {row[1] for row in c.execute(text(f"PRAGMA table_info({table})"))}
         if column not in existing:
             c.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {decl}"))
+
+    @staticmethod
+    def _ensure_index(c: Any, name: str, ddl: str) -> None:
+        """CREATE INDEX IF NOT EXISTS — idempotent forward-migration for hot queries."""
+        c.execute(text(ddl))
 
     # ---- Run plan persistence (§9) -------------------------------------- #
 

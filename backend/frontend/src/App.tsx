@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { confirmRun, createRun, discardRun, getRun, isBackendReady, undoLast } from "./api";
+import {
+  confirmRun,
+  createRun,
+  discardRun,
+  getRun,
+  isBackendReady,
+  streamRun,
+  undoLast,
+} from "./api";
 import type {
   ApiError,
   BatchRecord,
@@ -56,6 +64,25 @@ const groupBytes = (g: DuplicateGroupPreview) =>
 const groupNewestDate = (g: DuplicateGroupPreview) =>
   g.members.map((m) => m.capture_date ?? "").sort().at(-1) ?? "";
 
+function fmtEta(sec: number): string {
+  if (!isFinite(sec) || sec <= 0) return "";
+  if (sec < 60) return `${Math.round(sec)}s`;
+  return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+}
+
+/** Progress label with files/sec + ETA, derived from the SSE event stream. */
+function progressText(p: ProgressPayload | null, startedAt: number | null): string {
+  if (!p) return "Starting run…";
+  const total = p.total ?? 0;
+  const cur = `${p.current}${total ? `/${total}` : ""}`;
+  const elapsed = startedAt ? (Date.now() - startedAt) / 1000 : 0;
+  const rate = elapsed > 1 && p.current > 0 ? p.current / elapsed : 0;
+  if (rate > 0 && total && p.current < total) {
+    return `${p.phase}: ${cur} · ${rate.toFixed(0)}/s · ETA ${fmtEta((total - p.current) / rate)}`;
+  }
+  return `${p.phase}: ${cur}`;
+}
+
 export default function App() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [runId, setRunId] = useState<string | null>(null);
@@ -71,7 +98,11 @@ export default function App() {
     const saved = localStorage.getItem(THEME_KEY);
     return saved === "light" || saved === "dark" ? saved : preferredTheme();
   });
-  const timer = useRef<number | null>(null);
+  const esRef = useRef<EventSource | null>(null);
+  const runStartRef = useRef<number | null>(null);
+  const activeRunId = useRef<string | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const [confirmMove, setConfirmMove] = useState(false);
 
   // Apply + persist the theme (replaces the old ThemeToggle component).
   useEffect(() => {
@@ -83,13 +114,13 @@ export default function App() {
   // No replan-on-config endpoint exists, so lock config while a run is active.
   const configLocked = phase !== "idle" && phase !== "failed";
 
-  const stopPoll = () => {
-    if (timer.current) {
-      window.clearInterval(timer.current);
-      timer.current = null;
+  const stopStream = () => {
+    if (esRef.current) {
+      esRef.current.close();
+      esRef.current = null;
     }
   };
-  useEffect(() => stopPoll, []);
+  useEffect(() => stopStream, []);
 
   // Wait for the backend (desktop sidecar or dev server) to be reachable.
   const [backendReady, setBackendReady] = useState(false);
@@ -108,29 +139,36 @@ export default function App() {
     };
   }, []);
 
-  const startPolling = (id: string) => {
-    stopPoll();
-    timer.current = window.setInterval(async () => {
-      try {
-        const p = await getRun(id);
-        if (isPreview(p)) {
-          stopPoll();
-          if (p.state === "previewed") {
-            setPreview(p);
-            setPhase("previewed");
-          } else if (p.state === "failed") {
-            setError(p.error?.message ?? "run failed");
-            setPhase("failed");
-          }
-        } else {
-          setProgress(p);
+  const finishRun = async (id: string) => {
+    // Ignore a completion for a run that's no longer active (cancelled/reset) (#10).
+    if (activeRunId.current !== id) return;
+    // SSE stream reached a terminal state — fetch the final run exactly once.
+    try {
+      const p = await getRun(id);
+      if (isPreview(p)) {
+        if (p.state === "previewed") {
+          setPreview(p);
+          setPhase("previewed");
+        } else if (p.state === "failed") {
+          setError(p.error?.message ?? "run failed");
+          setPhase("failed");
         }
-      } catch (e) {
-        stopPoll();
-        setError((e as ApiError).message);
-        setPhase("failed");
       }
-    }, 400);
+    } catch (e) {
+      setError((e as ApiError).message);
+      setPhase("failed");
+    } finally {
+      stopStream();
+    }
+  };
+
+  const startStreaming = (id: string) => {
+    stopStream();
+    esRef.current = streamRun(
+      id,
+      (p) => setProgress(p),
+      () => void finishRun(id),
+    );
   };
 
   const handleRun = async () => {
@@ -143,16 +181,18 @@ export default function App() {
     try {
       const r = await createRun(config);
       setRunId(r.run_id);
-      startPolling(r.run_id);
+      activeRunId.current = r.run_id;
+      runStartRef.current = Date.now();
+      startStreaming(r.run_id);
     } catch (e) {
       setError((e as ApiError).message);
       setPhase("failed");
     }
   };
 
-  const handleConfirm = async () => {
+  const doMove = async () => {
+    setConfirmMove(false);
     if (!runId) return;
-    if (!window.confirm("Move the planned duplicates? They relocate to dupes-found/.")) return;
     setPhase("executing");
     try {
       setLastBatch(await confirmRun(runId));
@@ -164,17 +204,21 @@ export default function App() {
   };
 
   const handleUndo = async () => {
+    setUndoing(true);
     try {
       setLastBatch(await undoLast());
       setError(null);
     } catch (e) {
       setError((e as ApiError).message);
+    } finally {
+      setUndoing(false);
     }
   };
 
   const handleCancel = async () => {
-    // Abort an in-flight scan, or discard a previewed run, then return to idle.
-    if (phase !== "running" && runId) {
+    // Abort an in-flight scan (the server cancels via discard) or discard a
+    // previewed run, then return to idle (#12).
+    if (runId) {
       try {
         await discardRun(runId);
       } catch {
@@ -185,7 +229,9 @@ export default function App() {
   };
 
   const reset = () => {
-    stopPoll();
+    stopStream();
+    runStartRef.current = null;
+    activeRunId.current = null;
     setPhase("idle");
     setRunId(null);
     setPreview(null);
@@ -216,6 +262,89 @@ export default function App() {
   }, [preview, sort]);
 
   const groupCount = preview?.summary.duplicate_groups ?? 0;
+  const hasPreview = !!preview;
+
+  // ---- Sidebar action blocks (per tab, phase-aware) ---- //
+  const duplicatesActions = (
+    <div className="sidebar-actions">
+      {phase === "running" && (
+        <button className="ghost" onClick={handleCancel}>
+          Cancel scan
+        </button>
+      )}
+      {hasPreview && (
+        <div className="export-inline">
+          <button
+            type="button"
+            className={"ghost" + (exportOpen ? " active" : "")}
+            onClick={() => setExportOpen((o) => !o)}
+            aria-expanded={exportOpen}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 3v12M7 10l5 5 5-5M5 21h14" />
+            </svg>
+            Export report
+          </button>
+          {exportOpen && (
+            <div className="export-inline-options">
+              {REPORT_FORMATS.map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    exportReport(preview, f.key as ReportFormat);
+                    setExportOpen(false);
+                  }}
+                >
+                  {f.label} report<small>.{f.ext}</small>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  const organizeActions = (
+    <div className="sidebar-actions">
+      {phase === "running" ? (
+        <p className="rail-hint muted">Scanning… switch to Duplicates to cancel.</p>
+      ) : !hasPreview ? (
+        <p className="rail-hint muted">Run a Scan in the Duplicates tab first.</p>
+      ) : phase === "previewed" ? (
+        <>
+          <button className="primary" onClick={() => setConfirmMove(true)} disabled={busy}>
+            Move duplicates
+          </button>
+          <button className="ghost" onClick={handleCancel}>
+            Cancel
+          </button>
+          <button className="ghost" onClick={handleUndo} disabled={busy || undoing}>
+            {undoing ? "Undoing…" : "Undo last batch"}
+          </button>
+        </>
+      ) : phase === "executed" ? (
+        <>
+          <span className="moved-note">✓ Moves applied</span>
+          <button className="ghost" onClick={handleUndo} disabled={busy || undoing}>
+            {undoing ? "Undoing…" : "Undo last batch"}
+          </button>
+          <button className="ghost" onClick={reset}>
+            New run
+          </button>
+        </>
+      ) : null}
+    </div>
+  );
 
   return (
     <div className="app">
@@ -225,7 +354,7 @@ export default function App() {
             <img src="/media_org_logo.png" alt="Media Organizer" />
             <div className="titles">
               <h1>Media Organizer</h1>
-              <p className="version">Version 0.3.0</p>
+              <p className="version">Version 0.4.0</p>
             </div>
           </div>
         </div>
@@ -252,16 +381,22 @@ export default function App() {
         </nav>
 
         {view === "duplicates" && (
-          <DetectForm
-            config={config}
-            onPatch={patch}
-            onScan={handleRun}
-            busy={busy}
-            configLocked={configLocked}
-          />
+          <>
+            <DetectForm
+              config={config}
+              onPatch={patch}
+              onScan={handleRun}
+              busy={busy}
+              configLocked={configLocked}
+            />
+            {duplicatesActions}
+          </>
         )}
         {view === "organize" && (
-          <OrganizeForm config={config} onPatch={patch} configLocked={configLocked} />
+          <>
+            <OrganizeForm config={config} onPatch={patch} configLocked={configLocked} />
+            {organizeActions}
+          </>
         )}
       </aside>
 
@@ -278,9 +413,7 @@ export default function App() {
                   <div className="fill" style={{ width: `${progress?.total ? pct : 35}%` }} />
                 </div>
                 <div className="label">
-                  {progress
-                    ? `${progress.phase}: ${progress.current}${progress.total ? `/${progress.total}` : ""}`
-                    : "Scanning — switch to Duplicates to cancel."}
+                  {progressText(progress, runStartRef.current)}
                 </div>
               </div>
             )}
@@ -304,35 +437,6 @@ export default function App() {
 
                   <MovePlan preview={preview} />
 
-                  {(phase === "previewed" || phase === "executed") && (
-                    <div className="actions">
-                      {phase === "previewed" && (
-                        <>
-                          <button className="primary" onClick={handleConfirm} disabled={busy}>
-                            Move duplicates
-                          </button>
-                          <button className="ghost" onClick={handleCancel}>
-                            Cancel
-                          </button>
-                          <button className="ghost" onClick={handleUndo} disabled={busy}>
-                            Undo last batch
-                          </button>
-                        </>
-                      )}
-                      {phase === "executed" && (
-                        <>
-                          <span className="moved-note">✓ Moves applied</span>
-                          <button className="ghost" onClick={handleUndo} disabled={busy}>
-                            Undo last batch
-                          </button>
-                          <button className="ghost" onClick={reset}>
-                            New run
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-
                   {lastBatch && (
                     <div className="last-batch">
                       Last batch <b>{lastBatch.state}</b> (seq {lastBatch.seq},{" "}
@@ -350,7 +454,7 @@ export default function App() {
                     <p className="empty-title">No move plan yet</p>
                     <p>
                       Run a <b>Scan</b> in the Duplicates tab, then review where files will go and{" "}
-                      <b>Move duplicates</b> here.
+                      <b>Move duplicates</b> from the sidebar.
                     </p>
                   </div>
                 )
@@ -361,23 +465,14 @@ export default function App() {
             {!backendReady && <div className="status">Starting backend…</div>}
             {error && <div className="error">⚠ {error}</div>}
             {phase === "running" && (
-              <>
-                <div className="progress" role="status" aria-live="polite">
-                  <div className="track">
-                    <div className="fill" style={{ width: `${progress?.total ? pct : 35}%` }} />
-                  </div>
-                  <div className="label">
-                    {progress
-                      ? `${progress.phase}: ${progress.current}${progress.total ? `/${progress.total}` : ""}${progress.message ? " — " + progress.message : ""}`
-                      : "Starting run…"}
-                  </div>
+              <div className="progress" role="status" aria-live="polite">
+                <div className="track">
+                  <div className="fill" style={{ width: `${progress?.total ? pct : 35}%` }} />
                 </div>
-                <div className="actions">
-                  <button className="ghost" onClick={handleCancel}>
-                    Cancel scan
-                  </button>
+                <div className="label">
+                  {progressText(progress, runStartRef.current)}
                 </div>
-              </>
+              </div>
             )}
             {phase !== "running" &&
               (preview ? (
@@ -386,61 +481,16 @@ export default function App() {
                     <h2>
                       {groupCount} duplicate group{groupCount === 1 ? "" : "s"}
                     </h2>
-                    <div className="results-tools">
-                      <div className="export-wrap">
-                        <button
-                          type="button"
-                          className="ghost export-btn"
-                          onClick={() => setExportOpen((o) => !o)}
-                          aria-haspopup="menu"
-                          aria-expanded={exportOpen}
-                          title="Export a scan report"
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M12 3v12M7 10l5 5 5-5M5 21h14" />
-                          </svg>
-                          Export
-                        </button>
-                        {exportOpen && (
-                          <>
-                            <div className="menu-backdrop" onClick={() => setExportOpen(false)} />
-                            <div className="export-menu" role="menu">
-                              {REPORT_FORMATS.map((f) => (
-                                <button
-                                  key={f.key}
-                                  type="button"
-                                  className="menu-item"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    exportReport(preview, f.key as ReportFormat);
-                                    setExportOpen(false);
-                                  }}
-                                >
-                                  {f.label} report<small>.{f.ext}</small>
-                                </button>
-                              ))}
-                            </div>
-                          </>
-                        )}
-                      </div>
-                      <label className="sort-field">
-                        <span>Sort</span>
-                        <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
-                          {SORTS.map((s) => (
-                            <option key={s.key} value={s.key}>
-                              {s.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
+                    <label className="sort-field">
+                      <span>Sort</span>
+                      <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
+                        {SORTS.map((s) => (
+                          <option key={s.key} value={s.key}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   </div>
 
                   <div className="stat-strip">
@@ -458,11 +508,7 @@ export default function App() {
                     </span>
                   </div>
 
-                  <GroupGallery
-                    groups={sortedGroups}
-                    runId={runId}
-                    onReplanned={setPreview}
-                  />
+                  <GroupGallery groups={sortedGroups} runId={runId} onReplanned={setPreview} />
 
                   {preview.skipped.length > 0 && (
                     <details className="skipped">
@@ -477,9 +523,9 @@ export default function App() {
                     </details>
                   )}
 
-                  <p className="tab-foot muted">
-                    Happy with the keepers? Switch to <b>Organize</b> to review destinations and move.
-                  </p>
+                  <button type="button" className="ghost tab-cta" onClick={() => setView("organize")}>
+                    Review destinations &amp; move →
+                  </button>
                 </section>
               ) : (
                 phase === "idle" &&
@@ -499,6 +545,31 @@ export default function App() {
           </>
         )}
       </main>
+
+      {confirmMove && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm move"
+          onClick={() => setConfirmMove(false)}
+        >
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Move duplicates?</h3>
+            <p className="muted">
+              Duplicates relocate to <code>dupes-found/</code>. Reversible via Undo.
+            </p>
+            <div className="modal-actions">
+              <button className="ghost" onClick={() => setConfirmMove(false)}>
+                Cancel
+              </button>
+              <button className="primary" onClick={doMove}>
+                Move duplicates
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -415,6 +415,40 @@ button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 8
 .export-menu .menu-item:hover { background: var(--panel-2); color: var(--ink); }
 .export-menu .menu-item small { color: var(--muted); font-weight: 400; }
 
+/* Sidebar action stack — per-tab buttons/menus live in the rail */
+.sidebar-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.sidebar-actions > button { width: 100%; }
+.export-inline { display: flex; flex-direction: column; gap: 4px; }
+.export-inline > button { width: 100%; }
+.export-inline > button svg { width: 14px; height: 14px; }
+.export-inline > button.active {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.export-inline-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.export-inline-options .menu-item {
+  background: transparent;
+  color: var(--ink-2);
+  border: none;
+  justify-content: space-between;
+  padding: 7px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 6px;
+  text-align: left;
+  width: 100%;
+}
+.export-inline-options .menu-item:hover { background: var(--panel-3); color: var(--ink); }
+.export-inline-options .menu-item small { color: var(--muted); font-weight: 400; }
+
 /* ============================================================
    Duplicate groups (compact cards)
    ============================================================ */
@@ -650,6 +684,7 @@ code {
    Duplicates footer note + Settings tab + Move plan (Organize tab)
    ============================================================ */
 .tab-foot { margin: 10px 0 0; font-size: 12.5px; }
+.tab-cta { margin-top: 12px; width: fit-content; }
 
 .settings { display: flex; flex-direction: column; gap: 18px; max-width: 640px; }
 .settings-block { display: flex; flex-direction: column; gap: 10px; }
@@ -661,6 +696,18 @@ code {
   letter-spacing: 0.06em;
   color: var(--muted);
 }
+.settings-facts { display: flex; flex-direction: column; gap: 10px; }
+.fact-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-bottom: 5px;
+}
+.roots { display: flex; flex-wrap: wrap; gap: 6px; }
+.root-chip { font-size: 12px; }
 
 /* Theme segmented control */
 .seg {
@@ -710,6 +757,32 @@ code {
   text-align: right;
 }
 .mp-dest.stays { color: var(--good); }
+
+/* ============================================================
+   Confirm modal (replaces window.confirm — a11y, #15)
+   ============================================================ */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.modal {
+  background: var(--panel);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 20px;
+  max-width: 420px;
+  width: 100%;
+}
+.modal h3 { margin: 0 0 8px; font-size: 16px; }
+.modal p { margin: 0 0 16px; font-size: 13px; line-height: 1.5; }
+.modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* ============================================================
    Responsive — collapse to a single column on narrow viewports
