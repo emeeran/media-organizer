@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { confirmRun, createRun, getRun, isBackendReady, undoLast } from "./api";
+import { confirmRun, createRun, discardRun, getRun, isBackendReady, undoLast } from "./api";
 import type {
   ApiError,
   BatchRecord,
@@ -8,15 +8,18 @@ import type {
   RunConfig,
   RunPreview,
 } from "./types";
-import About from "./components/About";
+import DetectForm from "./components/DetectForm";
 import GroupGallery from "./components/GroupGallery";
 import HistoryView from "./components/HistoryView";
-import RunForm from "./components/RunForm";
-import ThemeToggle from "./components/ThemeToggle";
+import MovePlan from "./components/MovePlan";
+import OrganizeForm from "./components/OrganizeForm";
+import Settings from "./components/Settings";
+import { exportReport, REPORT_FORMATS, type ReportFormat } from "./report";
 
 type Phase = "idle" | "running" | "previewed" | "executing" | "executed" | "failed";
-type View = "organize" | "about";
+type View = "duplicates" | "organize" | "settings";
 type SortKey = "smart" | "dupes" | "size" | "date" | "path";
+type Theme = "light" | "dark";
 
 const SORTS: { key: SortKey; label: string }[] = [
   { key: "smart", label: "Default order" },
@@ -25,6 +28,24 @@ const SORTS: { key: SortKey; label: string }[] = [
   { key: "date", label: "Newest date" },
   { key: "path", label: "Path A→Z" },
 ];
+
+const DEFAULT_CONFIG: RunConfig = {
+  source_trees: [],
+  destination_root: undefined,
+  retention_strategy: "Original",
+  organization_mode: "InPlace",
+  date_granularity: "month",
+  include_raw: false,
+  rename_scheme: "None",
+};
+
+const THEME_KEY = "mo-theme";
+function preferredTheme(): Theme {
+  if (typeof window !== "undefined" && window.matchMedia) {
+    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  return "dark";
+}
 
 function isPreview(p: RunPreview | ProgressPayload): p is RunPreview {
   return Array.isArray((p as RunPreview).groups);
@@ -42,9 +63,25 @@ export default function App() {
   const [preview, setPreview] = useState<RunPreview | null>(null);
   const [lastBatch, setLastBatch] = useState<BatchRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<View>("organize");
+  const [view, setView] = useState<View>("duplicates");
   const [sort, setSort] = useState<SortKey>("smart");
+  const [exportOpen, setExportOpen] = useState(false);
+  const [config, setConfig] = useState<RunConfig>(DEFAULT_CONFIG);
+  const [theme, setTheme] = useState<Theme>(() => {
+    const saved = localStorage.getItem(THEME_KEY);
+    return saved === "light" || saved === "dark" ? saved : preferredTheme();
+  });
   const timer = useRef<number | null>(null);
+
+  // Apply + persist the theme (replaces the old ThemeToggle component).
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem(THEME_KEY, theme);
+  }, [theme]);
+
+  const patch = (p: Partial<RunConfig>) => setConfig((c) => ({ ...c, ...p }));
+  // No replan-on-config endpoint exists, so lock config while a run is active.
+  const configLocked = phase !== "idle" && phase !== "failed";
 
   const stopPoll = () => {
     if (timer.current) {
@@ -96,14 +133,15 @@ export default function App() {
     }, 400);
   };
 
-  const handleRun = async (cfg: RunConfig) => {
+  const handleRun = async () => {
+    if (config.source_trees.length === 0) return;
     setError(null);
     setPreview(null);
     setLastBatch(null);
     setProgress(null);
     setPhase("running");
     try {
-      const r = await createRun(cfg);
+      const r = await createRun(config);
       setRunId(r.run_id);
       startPolling(r.run_id);
     } catch (e) {
@@ -114,7 +152,7 @@ export default function App() {
 
   const handleConfirm = async () => {
     if (!runId) return;
-    if (!window.confirm("Execute the planned moves? Duplicates relocate to dupes-found/.")) return;
+    if (!window.confirm("Move the planned duplicates? They relocate to dupes-found/.")) return;
     setPhase("executing");
     try {
       setLastBatch(await confirmRun(runId));
@@ -132,6 +170,18 @@ export default function App() {
     } catch (e) {
       setError((e as ApiError).message);
     }
+  };
+
+  const handleCancel = async () => {
+    // Abort an in-flight scan, or discard a previewed run, then return to idle.
+    if (phase !== "running" && runId) {
+      try {
+        await discardRun(runId);
+      } catch {
+        /* best-effort: run may already be gone or not discardable */
+      }
+    }
+    reset();
   };
 
   const reset = () => {
@@ -165,17 +215,28 @@ export default function App() {
     }
   }, [preview, sort]);
 
+  const groupCount = preview?.summary.duplicate_groups ?? 0;
+
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <img src="/media_org_logo.png" alt="Media Organizer" />
-          <div className="titles">
-            <h1>Media Organizer</h1>
-            <p className="tagline">Find dupes, keep the best, quarantine the rest.</p>
+      <aside className="sidebar">
+        <div className="rail-head">
+          <div className="brand">
+            <img src="/media_org_logo.png" alt="Media Organizer" />
+            <div className="titles">
+              <h1>Media Organizer</h1>
+              <p className="version">Version 0.3.0</p>
+            </div>
           </div>
         </div>
+
         <nav className="tabs">
+          <button
+            className={"tab" + (view === "duplicates" ? " active" : "")}
+            onClick={() => setView("duplicates")}
+          >
+            Duplicates
+          </button>
           <button
             className={"tab" + (view === "organize" ? " active" : "")}
             onClick={() => setView("organize")}
@@ -183,138 +244,261 @@ export default function App() {
             Organize
           </button>
           <button
-            className={"tab" + (view === "about" ? " active" : "")}
-            onClick={() => setView("about")}
+            className={"tab" + (view === "settings" ? " active" : "")}
+            onClick={() => setView("settings")}
           >
-            About
+            Settings
           </button>
         </nav>
-        <span className="spacer" />
-        <ThemeToggle />
-      </header>
 
-      {view === "about" ? (
-        <About />
-      ) : (
-        <>
-          {!backendReady && <div className="status">Starting backend…</div>}
+        {view === "duplicates" && (
+          <DetectForm
+            config={config}
+            onPatch={patch}
+            onScan={handleRun}
+            busy={busy}
+            configLocked={configLocked}
+          />
+        )}
+        {view === "organize" && (
+          <OrganizeForm config={config} onPatch={patch} configLocked={configLocked} />
+        )}
+      </aside>
 
-          <RunForm busy={busy || !backendReady} onRun={handleRun} />
-
-          {error && <div className="error">⚠ {error}</div>}
-
-          {phase === "running" && (
-            <div className="progress" role="status" aria-live="polite">
-              <div className="track">
-                <div className="fill" style={{ width: `${progress?.total ? pct : 35}%` }} />
+      <main className="content">
+        {view === "settings" ? (
+          <Settings theme={theme} onTheme={setTheme} />
+        ) : view === "organize" ? (
+          <>
+            {!backendReady && <div className="status">Starting backend…</div>}
+            {error && <div className="error">⚠ {error}</div>}
+            {phase === "running" && (
+              <div className="progress" role="status" aria-live="polite">
+                <div className="track">
+                  <div className="fill" style={{ width: `${progress?.total ? pct : 35}%` }} />
+                </div>
+                <div className="label">
+                  {progress
+                    ? `${progress.phase}: ${progress.current}${progress.total ? `/${progress.total}` : ""}`
+                    : "Scanning — switch to Duplicates to cancel."}
+                </div>
               </div>
-              <div className="label">
-                {progress
-                  ? `${progress.phase}: ${progress.current}${progress.total ? `/${progress.total}` : ""}${progress.message ? " — " + progress.message : ""}`
-                  : "Starting run…"}
-              </div>
-            </div>
-          )}
+            )}
+            {phase !== "running" &&
+              (preview ? (
+                <section className="results">
+                  <div className="results-head">
+                    <h2>Move plan</h2>
+                  </div>
+                  <div className="stat-strip">
+                    <span>
+                      <b>{preview.summary.moves_planned}</b> moves
+                    </span>
+                    <span>
+                      <b>{preview.summary.dupes_to_quarantine}</b> to quarantine
+                    </span>
+                    <span>
+                      <b>{preview.summary.keepers}</b> keepers
+                    </span>
+                  </div>
 
-          {phase === "idle" && !preview && !error && backendReady && (
-            <p className="hint">
-              Enter one or more source folders above, choose how to pick keepers, then hit{" "}
-              <b>Preview</b> for a side-effect-free plan you can confirm or undo. In the results,
-              click any file to keep it instead of the auto-picked one.
-            </p>
-          )}
+                  <MovePlan preview={preview} />
 
-          {preview && (
-            <section className="results">
-              <div className="summary">
-                <span className="chip accent">
-                  <b>{preview.summary.duplicate_groups}</b>
-                  <small>groups</small>
-                </span>
-                <span className="chip good">
-                  <b>{preview.summary.keepers}</b>
-                  <small>keepers</small>
-                </span>
-                <span className="chip warn">
-                  <b>{preview.summary.dupes_to_quarantine}</b>
-                  <small>dupes</small>
-                </span>
-                <span className="chip">
-                  <b>{preview.summary.moves_planned}</b>
-                  <small>moves</small>
-                </span>
-                <span className="chip">
-                  <b>{preview.summary.unique_files}</b>
-                  <small>unique</small>
-                </span>
-                <span className="chip muted">
-                  <b>{preview.inventory_count}</b>
-                  <small>scanned</small>
-                </span>
-              </div>
-
-              <div className="results-toolbar">
-                <h2>Duplicate groups</h2>
-                <label className="sort-field">
-                  <span>Sort</span>
-                  <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
-                    {SORTS.map((s) => (
-                      <option key={s.key} value={s.key}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              <GroupGallery
-                groups={sortedGroups}
-                operations={preview.operations}
-                runId={runId}
-                onReplanned={setPreview}
-              />
-
-              {preview.skipped.length > 0 && (
-                <details className="skipped">
-                  <summary>{preview.skipped.length} skipped</summary>
-                  <ul>
-                    {preview.skipped.map((s) => (
-                      <li key={s.path}>
-                        <code>{s.path}</code> — {s.reason}
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              )}
-
-              {(phase === "previewed" || phase === "executed") && (
-                <div className="actions">
-                  {phase === "previewed" && (
-                    <button className="primary" onClick={handleConfirm} disabled={busy}>
-                      Confirm — execute moves
-                    </button>
+                  {(phase === "previewed" || phase === "executed") && (
+                    <div className="actions">
+                      {phase === "previewed" && (
+                        <>
+                          <button className="primary" onClick={handleConfirm} disabled={busy}>
+                            Move duplicates
+                          </button>
+                          <button className="ghost" onClick={handleCancel}>
+                            Cancel
+                          </button>
+                          <button className="ghost" onClick={handleUndo} disabled={busy}>
+                            Undo last batch
+                          </button>
+                        </>
+                      )}
+                      {phase === "executed" && (
+                        <>
+                          <span className="moved-note">✓ Moves applied</span>
+                          <button className="ghost" onClick={handleUndo} disabled={busy}>
+                            Undo last batch
+                          </button>
+                          <button className="ghost" onClick={reset}>
+                            New run
+                          </button>
+                        </>
+                      )}
+                    </div>
                   )}
-                  <button className="ghost" onClick={handleUndo} disabled={busy}>
-                    Undo last batch
-                  </button>
-                  <button className="ghost" onClick={reset}>
-                    New run
+
+                  {lastBatch && (
+                    <div className="last-batch">
+                      Last batch <b>{lastBatch.state}</b> (seq {lastBatch.seq},{" "}
+                      {lastBatch.operations.length} ops).
+                    </div>
+                  )}
+
+                  <HistoryView />
+                </section>
+              ) : (
+                phase === "idle" &&
+                !error && (
+                  <div className="empty">
+                    <img src="/media_org_logo.png" alt="" />
+                    <p className="empty-title">No move plan yet</p>
+                    <p>
+                      Run a <b>Scan</b> in the Duplicates tab, then review where files will go and{" "}
+                      <b>Move duplicates</b> here.
+                    </p>
+                  </div>
+                )
+              ))}
+          </>
+        ) : (
+          <>
+            {!backendReady && <div className="status">Starting backend…</div>}
+            {error && <div className="error">⚠ {error}</div>}
+            {phase === "running" && (
+              <>
+                <div className="progress" role="status" aria-live="polite">
+                  <div className="track">
+                    <div className="fill" style={{ width: `${progress?.total ? pct : 35}%` }} />
+                  </div>
+                  <div className="label">
+                    {progress
+                      ? `${progress.phase}: ${progress.current}${progress.total ? `/${progress.total}` : ""}${progress.message ? " — " + progress.message : ""}`
+                      : "Starting run…"}
+                  </div>
+                </div>
+                <div className="actions">
+                  <button className="ghost" onClick={handleCancel}>
+                    Cancel scan
                   </button>
                 </div>
-              )}
-            </section>
-          )}
+              </>
+            )}
+            {phase !== "running" &&
+              (preview ? (
+                <section className="results">
+                  <div className="results-head">
+                    <h2>
+                      {groupCount} duplicate group{groupCount === 1 ? "" : "s"}
+                    </h2>
+                    <div className="results-tools">
+                      <div className="export-wrap">
+                        <button
+                          type="button"
+                          className="ghost export-btn"
+                          onClick={() => setExportOpen((o) => !o)}
+                          aria-haspopup="menu"
+                          aria-expanded={exportOpen}
+                          title="Export a scan report"
+                        >
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <path d="M12 3v12M7 10l5 5 5-5M5 21h14" />
+                          </svg>
+                          Export
+                        </button>
+                        {exportOpen && (
+                          <>
+                            <div className="menu-backdrop" onClick={() => setExportOpen(false)} />
+                            <div className="export-menu" role="menu">
+                              {REPORT_FORMATS.map((f) => (
+                                <button
+                                  key={f.key}
+                                  type="button"
+                                  className="menu-item"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    exportReport(preview, f.key as ReportFormat);
+                                    setExportOpen(false);
+                                  }}
+                                >
+                                  {f.label} report<small>.{f.ext}</small>
+                                </button>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                      <label className="sort-field">
+                        <span>Sort</span>
+                        <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
+                          {SORTS.map((s) => (
+                            <option key={s.key} value={s.key}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  </div>
 
-          {lastBatch && (
-            <div className="last-batch">
-              Last batch <b>{lastBatch.state}</b> (seq {lastBatch.seq}, {lastBatch.operations.length}{" "}
-              ops).
-            </div>
-          )}
+                  <div className="stat-strip">
+                    <span>
+                      <b>{preview.summary.keepers}</b> keepers
+                    </span>
+                    <span>
+                      <b>{preview.summary.dupes_to_quarantine}</b> to quarantine
+                    </span>
+                    <span>
+                      <b>{preview.summary.moves_planned}</b> moves
+                    </span>
+                    <span className="muted">
+                      <b>{preview.inventory_count}</b> scanned
+                    </span>
+                  </div>
 
-          <HistoryView />
-        </>
-      )}
+                  <GroupGallery
+                    groups={sortedGroups}
+                    runId={runId}
+                    onReplanned={setPreview}
+                  />
+
+                  {preview.skipped.length > 0 && (
+                    <details className="skipped">
+                      <summary>{preview.skipped.length} skipped</summary>
+                      <ul>
+                        {preview.skipped.map((s) => (
+                          <li key={s.path}>
+                            <code>{s.path}</code> — {s.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+
+                  <p className="tab-foot muted">
+                    Happy with the keepers? Switch to <b>Organize</b> to review destinations and move.
+                  </p>
+                </section>
+              ) : (
+                phase === "idle" &&
+                !error &&
+                backendReady && (
+                  <div className="empty">
+                    <img src="/media_org_logo.png" alt="" />
+                    <p className="empty-title">No results yet</p>
+                    <p>
+                      Add source folders in the sidebar and hit <b>Scan</b> for a side-effect-free
+                      plan. Click any file to keep it instead of the auto-pick, then switch to{" "}
+                      <b>Organize</b> to move.
+                    </p>
+                  </div>
+                )
+              ))}
+          </>
+        )}
+      </main>
     </div>
   );
 }

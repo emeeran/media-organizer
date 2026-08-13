@@ -10,12 +10,12 @@ from __future__ import annotations
 
 from pathlib import PurePath
 
-from adapters.geocode import BundledGeocoder
+from adapters.geocode import OfflineGeocoder
 from domain.detector import form_duplicate_groups
 from domain.disposition import plan_operations
 from domain.model import OperationKind, OrganizationMode
 
-GEO = BundledGeocoder()
+GEO = OfflineGeocoder()
 
 
 def _write(root, rel, content=b"x"):

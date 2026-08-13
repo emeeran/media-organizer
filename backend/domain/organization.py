@@ -5,6 +5,7 @@ from pathlib import Path
 
 from domain.model import (
     DateGranularity,
+    MediaKind,
     OrganizationMode,
     _Item,
     _parse_dt,
@@ -52,10 +53,22 @@ def organize_destination(
     mode: OrganizationMode,
     granularity: DateGranularity,
     geocoder: Geocoder,
+    raw_formats: list[str] | tuple[str, ...] = (),
 ) -> Path:
     """Compute the retained-file destination directory (§8.3). InPlace keeps path."""
     if mode is OrganizationMode.IN_PLACE:
         return Path(item.path).parent  # FR-20
+
+    if mode is OrganizationMode.BY_EXTENSION:  # item 9.3: Photos/ Videos/ RAW/ Other
+        ext = Path(item.path).suffix.lower().lstrip(".")
+        raw_exts = {e.lower() for e in raw_formats}
+        if item.media_kind is MediaKind.VIDEO:
+            return root / "Videos"
+        if ext in raw_exts:
+            return root / "RAW"
+        if item.media_kind is MediaKind.PHOTO:
+            return root / "Photos"
+        return root / "Other"
 
     if mode is OrganizationMode.BY_DATE:  # FR-18, A7
         parts = _date_parts(item.capture_date) or _date_parts(item.mtime)

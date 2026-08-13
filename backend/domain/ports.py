@@ -9,6 +9,7 @@ from domain.model import (
     ContentFingerprint,
     MediaKind,
     MediaMetadata,
+    Place,
 )
 
 
@@ -31,6 +32,7 @@ class FilesystemGateway(Protocol):  # BC-8 — SOLE side-effect site (R8)
 
 class Geocoder(Protocol):  # BC-4 / BC-7 ACL — offline only (CQ1)
     def reverse(self, latitude: float, longitude: float) -> str | None: ...
+    def reverse_place(self, latitude: float, longitude: float) -> Place | None: ...
 
 
 class Clock(Protocol):  # injectable; deterministic in tests

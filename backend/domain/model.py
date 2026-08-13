@@ -132,7 +132,21 @@ class RetentionStrategy(StrEnum):
 class OrganizationMode(StrEnum):
     BY_DATE = "ByDate"  # FR-18
     BY_LOCATION = "ByLocation"  # FR-19
+    BY_EXTENSION = "ByExtension"  # group into Photos/ Videos/ RAW/ Other (item 9.3)
     IN_PLACE = "InPlace"  # FR-20 (default)
+
+
+class RenameScheme(StrEnum):
+    """Filename rename scheme applied to retained files (items 9.4/9.5/9.6).
+
+    Composes with the folder ``OrganizationMode`` (e.g. ByDate folders + rename
+    by date). ``NONE`` preserves the original filename.
+    """
+
+    NONE = "None"
+    LOCATION = "Location"  # 9.4: "<city> - <region> NN"
+    CUSTOM = "Custom"  # 9.5: "<user name> NN"
+    DATE = "Date"  # 9.6: "Oct 13 2026 NN"
 
 
 class DateGranularity(StrEnum):
@@ -171,6 +185,18 @@ class GeoLocation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     latitude: float | None = None
     longitude: float | None = None
+
+
+class Place(BaseModel):
+    """Resolved place for reverse geocoding (rename-by-location, item 9.4).
+
+    All parts optional; ``city``/``region`` are the two used in the rename key.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    city: str | None = None
+    region: str | None = None  # admin1 / state
+    country: str | None = None
 
 
 class MediaItemSummary(BaseModel):
@@ -214,6 +240,8 @@ class RunConfig(BaseModel):
     retention_strategy: RetentionStrategy = RetentionStrategy.ORIGINAL  # FR-12
     organization_mode: OrganizationMode = OrganizationMode.IN_PLACE  # FR-17
     date_granularity: DateGranularity = DateGranularity.MONTH  # FR-18, A7
+    rename_scheme: RenameScheme = RenameScheme.NONE  # items 9.4/9.5/9.6
+    rename_custom_name: str | None = None  # base name when rename_scheme == CUSTOM (9.5)
     photo_formats: list[str] = Field(
         default_factory=lambda: list(_DEFAULT_PHOTO_FORMATS)
     )  # FR-3, A12

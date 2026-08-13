@@ -72,7 +72,7 @@ frontend-dev: ## Vite dev server (:5173) — proxies API to the FastAPI loopback
 sidecar-build: ## Freeze the FastAPI backend into a PyInstaller onefile sidecar (for the desktop app)
 	cd backend && uv run pyinstaller --onefile --name media-organizer-backend \
 		--collect-all av --collect-all rawpy --collect-all pillow_heif \
-		--collect-all PIL --collect-all numpy --collect-all sqlalchemy --collect-all pydantic_core \
+		--collect-all PIL --collect-all numpy --collect-all sqlalchemy --collect-all pydantic_core --collect-all reverse_geocoder \
 		--collect-submodules fastapi --collect-submodules uvicorn --collect-submodules starlette \
 		--collect-submodules pydantic --collect-submodules python_multipart \
 		--distpath ../src-tauri/binaries --workpath /tmp/pyinstaller-build --specpath /tmp/pyinstaller-build \

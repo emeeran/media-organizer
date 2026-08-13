@@ -2,7 +2,8 @@
 
 export type MediaKind = "photo" | "video";
 export type RetentionStrategy = "Original" | "MostRecent" | "Largest";
-export type OrganizationMode = "ByDate" | "ByLocation" | "InPlace";
+export type OrganizationMode = "ByDate" | "ByLocation" | "ByExtension" | "InPlace";
+export type RenameScheme = "None" | "Location" | "Custom" | "Date";
 export type DateGranularity = "year" | "month" | "day";
 export type RunState =
   | "created" | "scanning" | "detecting" | "planning"
@@ -16,6 +17,8 @@ export interface RunConfig {
   organization_mode?: OrganizationMode;
   date_granularity?: DateGranularity;
   include_raw?: boolean;
+  rename_scheme?: RenameScheme;
+  rename_custom_name?: string;
 }
 
 export interface Operation {

@@ -10,12 +10,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from adapters.geocode import BundledGeocoder
+from adapters.geocode import OfflineGeocoder
 from domain.model import DateGranularity, OrganizationMode
 from domain.organization import is_within, organize_destination, sanitize_segment
 
 ROOT = Path("/library")
-GEO = BundledGeocoder()
+GEO = OfflineGeocoder()
 
 
 def _dest(item, mode, granularity=DateGranularity.MONTH):
@@ -77,7 +77,7 @@ def test_bylocation_known_city_fr19_ac1(make_item):
     """FR-19 AC1: GPS near a known city → <root>/<sanitized place>/."""
     item = make_item("/library/a.jpg", key="k", lat=40.7128, lon=-74.0060)  # NYC
     dest = _dest(item, OrganizationMode.BY_LOCATION)
-    assert dest == ROOT / "New York"
+    assert dest == ROOT / "New York City"
 
 
 def test_bylocation_no_gps_unknown_bucket_fr19_ac2(make_item):

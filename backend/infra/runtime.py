@@ -17,7 +17,7 @@ from fastapi import FastAPI
 
 from adapters.clock import SystemClock
 from adapters.fs import OSFilesystemGateway
-from adapters.geocode import BundledGeocoder
+from adapters.geocode import OfflineGeocoder
 from config import load_settings
 from infra.db import SqliteStores
 from infra.jobs import JobManager
@@ -34,7 +34,7 @@ def initialize_state() -> None:
     settings = load_settings()
     stores = SqliteStores(settings.history_db_path)
     gateway = OSFilesystemGateway()
-    geocoder = BundledGeocoder()
+    geocoder = OfflineGeocoder()
     clock = SystemClock()
     jobs = JobManager(settings, stores, gateway, geocoder, clock)
     _STATE.update(

@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { overrideKeepers } from "../api";
-import type { ApiError, DuplicateGroupPreview, Operation, RunPreview } from "../types";
+import type { ApiError, DuplicateGroupPreview, RunPreview } from "../types";
 import Thumbnail from "./Thumbnail";
 
 const basename = (p: string) => p.split("/").pop() || p;
-const dirname = (p: string) => p.split("/").slice(0, -1).join("/") || "/";
 
 const humanSize = (b: number): string => {
   if (b < 1024) return `${b} B`;
@@ -18,25 +17,22 @@ const formatDate = (d: string | null): string => (d ? d.slice(0, 10).replace(/:/
 
 interface Props {
   groups: DuplicateGroupPreview[];
-  operations: Operation[];
   runId: string | null;
   /** Called with the recomputed preview after a keeper override (#8). */
   onReplanned: (preview: RunPreview) => void;
 }
 
-/** Renders each duplicate group as a row of thumbnails with per-file metadata
- * (name, location, size, EXIF date). Non-keepers are clickable to override the
- * keeper choice (#8). */
-export default function GroupGallery({ groups, operations, runId, onReplanned }: Props) {
+/** Duplicates view: each group as a compact row of thumbnails with a corner
+ * KEEPER badge and one condensed metadata line (size · date · kind).
+ * Destinations are intentionally omitted here — they belong to the Organize
+ * tab's MovePlan. Non-keepers are clickable to override the keeper choice. */
+export default function GroupGallery({ groups, runId, onReplanned }: Props) {
   const [pendingGroup, setPendingGroup] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   if (groups.length === 0) {
-    return <p className="muted">No duplicate groups — every file is unique.</p>;
+    return <p className="muted empty-inline">No duplicate groups — every file is unique.</p>;
   }
-
-  const destFor = (path: string) =>
-    operations.find((o) => o.source === path && o.kind === "move")?.destination ?? null;
 
   const pick = async (groupId: string, path: string) => {
     if (!runId || pendingGroup) return;
@@ -59,13 +55,15 @@ export default function GroupGallery({ groups, operations, runId, onReplanned }:
         return (
           <section key={g.group_id} className="group">
             <header>
-              Group {i + 1} · 1 keeper kept, {g.dupes.length} to quarantine
-              {updating && <span className="muted"> · updating…</span>}
+              <span className="group-idx">#{i + 1}</span>
+              <span className="group-summary">
+                1 keeper · {g.dupes.length} to quarantine
+              </span>
+              {updating && <span className="muted">· updating…</span>}
             </header>
             <div className="members">
               {g.members.map((m) => {
                 const isKeeper = m.path === g.keeper_path;
-                const dest = destFor(m.path);
                 const clickable = !!runId && !isKeeper && !pendingGroup;
                 return (
                   <div
@@ -89,27 +87,22 @@ export default function GroupGallery({ groups, operations, runId, onReplanned }:
                     aria-label={clickable ? `Keep ${basename(m.path)} instead` : undefined}
                     title={clickable ? "Click to keep this file instead" : undefined}
                   >
-                    <Thumbnail path={m.path} isVideo={m.media_kind === "video"} />
-                    <div className="member-meta">
-                      <span className="badge">{isKeeper ? "KEEPER" : "dupe"}</span>
-                      <span className="path" title={m.path}>
-                        {basename(m.path)}
-                      </span>
-                      <span className="loc" title={dirname(m.path)}>
-                        {dirname(m.path)}
-                      </span>
-                      <span className="meta-row">
-                        <span>{humanSize(m.size_bytes)}</span>
-                        <span className="dot">·</span>
-                        <span>{formatDate(m.capture_date)}</span>
-                        <span className="dot">·</span>
-                        <span>{m.media_kind}</span>
-                      </span>
-                      {dest && (
-                        <span className="dest" title={dest}>
-                          → {basename(dest)}
+                    <div className="thumb-wrap">
+                      <Thumbnail path={m.path} isVideo={m.media_kind === "video"} />
+                      {isKeeper && (
+                        <span className="thumb-badge" title="Keeper">
+                          ★
                         </span>
                       )}
+                      {clickable && <span className="keep-overlay">Keep</span>}
+                    </div>
+                    <div className="member-meta">
+                      <span className="name" title={m.path}>
+                        {basename(m.path)}
+                      </span>
+                      <span className="meta">
+                        {humanSize(m.size_bytes)} · {formatDate(m.capture_date)} · {m.media_kind}
+                      </span>
                     </div>
                   </div>
                 );
