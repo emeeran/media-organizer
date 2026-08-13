@@ -16,10 +16,12 @@ from domain.model import (
     DuplicateGroup,
     DuplicateGroupPreview,
     Error,
+    GroupMember,
     MediaKind,
     Operation,
     OperationKind,
     ProgressEvent,
+    RetentionStrategy,
     RunConfig,
     RunPreview,
     RunState,
@@ -47,6 +49,11 @@ class RunSnapshot:
     message: str | None = None
     preview: RunPreview | None = None
     error: Error | None = None
+    # Retained for in-memory keeper-override replan (UI #8); None until planning
+    # completes, and after a process restart (replan then returns 409).
+    items: list[_Item] | None = None
+    groups: list[DuplicateGroup] | None = None
+    config: RunConfig | None = None
     events: list[ProgressEvent] = field(default_factory=list)
     skipped: list[SkippedItem] = field(default_factory=list)
     lock: threading.RLock = field(default_factory=threading.RLock)
@@ -259,18 +266,51 @@ class JobManager:
 
         # Elect keepers once (used for summary + previews; plan_operations elects
         # independently but deterministically, so results agree).
-        group_previews: list[DuplicateGroupPreview] = []
-        for g in groups:
-            keeper = elect_keeper(g, config.retention_strategy)
-            group_previews.append(
-                DuplicateGroupPreview(
-                    group_id=g.group_id,
-                    fingerprint=g.signature,
-                    member_paths=[m.path for m in g.members],
-                    keeper_path=keeper.path,
-                    dupes=[m.path for m in g.members if m.path != keeper.path],
+        group_previews = [self._group_preview(g, config.retention_strategy) for g in groups]
+        summary = self._build_summary(items, groups, operations, config)
+        self.stores.set_run_state(snap.run_id, RunState.PREVIEWED, summary=summary)
+        # Retain the plan inputs for in-memory keeper-override replan (UI #8).
+        snap.items = items
+        snap.groups = groups
+        snap.config = config
+        return groups, operations, summary, group_previews
+
+    def _group_preview(
+        self,
+        g: DuplicateGroup,
+        strategy: RetentionStrategy,
+        forced_keeper_path: str | None = None,
+    ) -> DuplicateGroupPreview:
+        """Build a DuplicateGroupPreview, electing the keeper (optionally forced).
+
+        ``forced_keeper_path`` is the user's manual override (UI #8); when given
+        it must be a member path of ``g``.
+        """
+        keeper = elect_keeper(g, strategy, forced_keeper_path=forced_keeper_path)
+        return DuplicateGroupPreview(
+            group_id=g.group_id,
+            fingerprint=g.signature,
+            member_paths=[m.path for m in g.members],
+            keeper_path=keeper.path,
+            dupes=[m.path for m in g.members if m.path != keeper.path],
+            members=[
+                GroupMember(
+                    path=m.path,
+                    media_kind=m.media_kind,
+                    size_bytes=m.size_bytes,
+                    capture_date=m.capture_date,
                 )
-            )
+                for m in g.members
+            ],
+        )
+
+    def _build_summary(
+        self,
+        items: list[_Item],
+        groups: list[DuplicateGroup],
+        operations: list[Operation],
+        config: RunConfig,
+    ) -> RunSummary:
         dupe_count = sum(len(g.members) - 1 for g in groups)
         sidecar_exts = {e.lower() for e in config.sidecar_formats}
         sidecar_count = sum(
@@ -279,7 +319,7 @@ class JobManager:
             if op.kind is OperationKind.MOVE
             and Path(op.source).suffix.lower().lstrip(".") in sidecar_exts
         )
-        summary = RunSummary(
+        return RunSummary(
             duplicate_groups=len(groups),
             dupes_to_quarantine=dupe_count,
             keepers=len(groups),
@@ -287,5 +327,50 @@ class JobManager:
             moves_planned=sum(1 for op in operations if op.kind is OperationKind.MOVE),
             sidecars_planned=sidecar_count,
         )
-        self.stores.set_run_state(snap.run_id, RunState.PREVIEWED, summary=summary)
-        return groups, operations, summary, group_previews
+
+    def replan(self, run_id: str, overrides: dict[str, str]) -> RunPreview:
+        """Recompute the persisted preview with per-group forced keepers (UI #8).
+
+        Reuses the retained scan items/groups/config on the snapshot; the caller
+        (API) must verify the run is PREVIEWED and the snapshot is live. Operations
+        are recomputed via the same deterministic pipeline + re-validated, then the
+        preview (blob + column store) is replaced. Confirm then executes this plan.
+        """
+        snap = self.snapshot(run_id)
+        with snap.lock:
+            config = snap.config
+            assert config is not None and snap.items is not None and snap.groups is not None
+            root = Path(config.destination_root or config.source_trees[0]).resolve()
+            operations = plan_operations(
+                snap.items,
+                snap.groups,
+                config,
+                root,
+                self.gateway,
+                self.geocoder,
+                forced_keepers=overrides,
+            )
+            validate_batch(operations, root, self.settings.allowed_roots, self.gateway)
+            group_previews = [
+                self._group_preview(
+                    g, config.retention_strategy, forced_keeper_path=overrides.get(g.group_id)
+                )
+                for g in snap.groups
+            ]
+            summary = self._build_summary(snap.items, snap.groups, operations, config)
+            self.stores.persist_preview(run_id, group_previews, operations)
+            self.stores.set_run_state(run_id, RunState.PREVIEWED, summary=summary)
+            preview = RunPreview(
+                run_id=run_id,
+                state=RunState.PREVIEWED,
+                source_tree=config.source_trees[0],
+                source_trees=config.source_trees,
+                inventory_count=len(snap.items),
+                skipped=list(snap.skipped),
+                groups=group_previews,
+                operations=operations,
+                summary=summary,
+            )
+            self.stores.set_preview(run_id, preview)
+            snap.preview = preview
+            return preview

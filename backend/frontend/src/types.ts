@@ -29,12 +29,20 @@ export interface Operation {
   is_keeper: boolean;
 }
 
+export interface GroupMember {
+  path: string;
+  media_kind: MediaKind;
+  size_bytes: number;
+  capture_date: string | null; // EXIF DateTimeOriginal, if present
+}
+
 export interface DuplicateGroupPreview {
   group_id: string;
   fingerprint: string;
   member_paths: string[];
   keeper_path: string;
   dupes: string[];
+  members: GroupMember[]; // per-file metadata for the UI (#7)
 }
 
 export interface RunSummary {

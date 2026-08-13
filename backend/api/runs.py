@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Request, status
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
 
 from config import Settings
 from domain.batch import _under_allowed_root, execute_batch, validate_batch
@@ -16,6 +17,7 @@ from domain.model import (
     BatchRecord,
     BatchState,
     Error,
+    InvalidKeeper,
     InvalidSourceTree,
     NotFound,
     NotPreviewed,
@@ -24,6 +26,8 @@ from domain.model import (
     ReportResponse,
     RunConfig,
     RunCreated,
+    RunNotInMemory,
+    RunPreview,
     RunState,
 )
 from domain.ports import Clock, FilesystemGateway
@@ -33,6 +37,12 @@ from infra.jobs import JobManager
 from infra.runtime import _STATE
 
 router = APIRouter()
+
+
+class KeepersBody(BaseModel):
+    """Per-group keeper overrides for the replan endpoint (UI #8)."""
+
+    overrides: dict[str, str] = Field(default_factory=dict)
 
 
 @router.post("/runs", status_code=status.HTTP_202_ACCEPTED, tags=["runs"])
@@ -222,6 +232,47 @@ def confirm_run(
         with snap.lock:
             snap.state = RunState.EXECUTED
     return stores.get_batch(batch_id) or batch
+
+
+@router.post("/runs/{run_id}/keepers", tags=["runs"], response_model=RunPreview)
+def override_keepers(run_id: str, body: KeepersBody) -> RunPreview:
+    """Override the auto-chosen keeper per group and recompute the plan (UI #8).
+
+    Each ``overrides`` entry maps group_id → a member path to keep. The persisted
+    preview is replaced; a subsequent confirm executes the overridden plan.
+    """
+    jobs: JobManager = _STATE["jobs"]
+    stores: SqliteStores = _STATE["stores"]
+
+    run = stores.get_run(run_id)
+    if run is None:
+        raise NotFound("unknown run", details={"run_id": run_id})
+    if RunState(run["state"]) is not RunState.PREVIEWED:
+        raise NotPreviewed("run is not in the previewed state", details={"state": run["state"]})
+
+    snap = jobs.snapshot(run_id)
+    if snap is None or snap.items is None or snap.groups is None or snap.config is None:
+        raise RunNotInMemory(
+            "run is no longer in memory; re-open the run to change keepers",
+            details={"run_id": run_id},
+        )
+
+    overrides = body.overrides or {}
+    if overrides:
+        members_by_group = {
+            g.group_id: set(g.member_paths) for g in (snap.preview.groups if snap.preview else [])
+        }
+        for gid, path in overrides.items():
+            members = members_by_group.get(gid)
+            if members is None:
+                raise NotFound("unknown group", details={"group_id": gid})
+            if path not in members:
+                raise InvalidKeeper(
+                    "keeper path is not a member of the group",
+                    details={"group_id": gid, "keeper_path": path},
+                )
+
+    return jobs.replan(run_id, dict(overrides))
 
 
 @router.get("/runs/{run_id}/report", tags=["runs"], response_model=ReportResponse)

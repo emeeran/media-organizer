@@ -20,6 +20,7 @@ from domain.model import (
     BatchRecord,
     BatchState,
     DuplicateGroupPreview,
+    GroupMember,
     Operation,
     OperationKind,
     RunConfig,
@@ -100,6 +101,16 @@ class SqliteStores:
         Base.metadata.create_all(self._engine)
         with self._engine.begin() as c:
             c.execute(text(_APPEND_ONLY_TRIGGER))
+            # Forward-migration: add the members_json column (UI #7) to any
+            # pre-existing duplicate_groups table (create_all only adds tables).
+            self._ensure_column(c, "duplicate_groups", "members_json", "TEXT")
+
+    @staticmethod
+    def _ensure_column(c: Any, table: str, column: str, decl: str) -> None:
+        """ADD COLUMN if absent (PRAGMA-checked) — cheap forward-migration."""
+        existing = {row[1] for row in c.execute(text(f"PRAGMA table_info({table})"))}
+        if column not in existing:
+            c.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {decl}"))
 
     # ---- Run plan persistence (§9) -------------------------------------- #
 
@@ -165,12 +176,20 @@ class SqliteStores:
         self, run_id: str, groups: list[DuplicateGroupPreview], operations: list[Operation]
     ) -> None:
         with self._engine.begin() as c:
+            # Idempotent: clear this run's prior preview rows so a keeper-override
+            # replan (UI #8) replaces rather than duplicates. Only un-executed
+            # operations (batch_id IS NULL) are present for a previewed run.
+            c.execute(text("DELETE FROM duplicate_groups WHERE run_id=:run_id"), {"run_id": run_id})
+            c.execute(
+                text("DELETE FROM operations WHERE run_id=:run_id AND batch_id IS NULL"),
+                {"run_id": run_id},
+            )
             for g in groups:
                 c.execute(
                     text(
                         "INSERT INTO duplicate_groups(group_id, run_id, signature, keeper_path, "
-                        "member_paths, dupe_paths) VALUES (:group_id, :run_id, :signature, "
-                        ":keeper_path, :member_paths, :dupe_paths)"
+                        "member_paths, dupe_paths, members_json) VALUES (:group_id, :run_id, "
+                        ":signature, :keeper_path, :member_paths, :dupe_paths, :members_json)"
                     ),
                     {
                         "group_id": g.group_id,
@@ -179,6 +198,7 @@ class SqliteStores:
                         "keeper_path": g.keeper_path,
                         "member_paths": json.dumps(g.member_paths),
                         "dupe_paths": json.dumps(g.dupes),
+                        "members_json": json.dumps([m.model_dump(mode="json") for m in g.members]),
                     },
                 )
             for i, op in enumerate(operations):
@@ -239,16 +259,20 @@ class SqliteStores:
                 .mappings()
                 .fetchall()
             )
-            return [
-                DuplicateGroupPreview(
-                    group_id=r["group_id"],
-                    fingerprint=r["signature"],
-                    member_paths=json.loads(r["member_paths"]),
-                    keeper_path=r["keeper_path"],
-                    dupes=json.loads(r["dupe_paths"]),
+            groups: list[DuplicateGroupPreview] = []
+            for r in rows:
+                members_raw = json.loads(r["members_json"]) if r["members_json"] else []
+                groups.append(
+                    DuplicateGroupPreview(
+                        group_id=r["group_id"],
+                        fingerprint=r["signature"],
+                        member_paths=json.loads(r["member_paths"]),
+                        keeper_path=r["keeper_path"],
+                        dupes=json.loads(r["dupe_paths"]),
+                        members=[GroupMember(**m) for m in members_raw],
+                    )
                 )
-                for r in rows
-            ]
+            return groups
 
     def delete_run(self, run_id: str) -> None:
         with self._engine.begin() as c:

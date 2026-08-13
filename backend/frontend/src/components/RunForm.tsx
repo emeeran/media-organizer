@@ -31,6 +31,12 @@ export default function RunForm({ busy, onRun }: Props) {
     .filter((s) => s.length > 0);
   const canRun = sourceTrees.length > 0 && !busy;
 
+  /** Clear both the source and destination fields. */
+  const clearPaths = () => {
+    setSourcesText("");
+    setDestinationRoot("");
+  };
+
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canRun) return;
@@ -100,6 +106,26 @@ export default function RunForm({ busy, onRun }: Props) {
           <input type="checkbox" checked={includeRaw} onChange={(e) => setIncludeRaw(e.target.checked)} disabled={busy} />
           <span>RAW</span>
         </label>
+      </div>
+      <div className="form-actions">
+        <span className="src-count">
+          {sourceTrees.length > 0 ? (
+            <>
+              <b>{sourceTrees.length}</b> source{sourceTrees.length > 1 ? "s" : ""}
+            </>
+          ) : (
+            "No sources yet"
+          )}
+        </span>
+        <button
+          type="button"
+          className="ghost"
+          onClick={clearPaths}
+          disabled={busy || (!sourcesText && !destinationRoot)}
+          title="Clear source and destination fields"
+        >
+          Clear
+        </button>
         <button type="submit" disabled={!canRun} title={canRun ? "" : "Enter at least one source path"}>
           {busy ? "Working…" : "Preview"}
         </button>

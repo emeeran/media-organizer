@@ -8,7 +8,7 @@
 
 CLAUDE_FLAGS := claude -p --permission-mode acceptEdits
 
-.PHONY: help setup domain reqs spec adr review code tests test run lint format clean all frontend-install frontend-build frontend-dev
+.PHONY: help setup domain reqs spec adr review code tests test run lint format clean all frontend-install frontend-build frontend-dev sidecar-build desktop
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "SDD Pipeline — make targets:\n\n"} /^[a-zA-Z_-]+:.*##/ { printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -68,6 +68,21 @@ frontend-build: ## Build the React frontend into backend/frontend/dist (served b
 
 frontend-dev: ## Vite dev server (:5173) — proxies API to the FastAPI loopback service on :8000
 	cd backend/frontend && npm run dev
+
+sidecar-build: ## Freeze the FastAPI backend into a PyInstaller onefile sidecar (for the desktop app)
+	cd backend && uv run pyinstaller --onefile --name media-organizer-backend \
+		--collect-all av --collect-all rawpy --collect-all pillow_heif \
+		--collect-all PIL --collect-all numpy --collect-all sqlalchemy --collect-all pydantic_core \
+		--collect-submodules fastapi --collect-submodules uvicorn --collect-submodules starlette \
+		--collect-submodules pydantic --collect-submodules python_multipart \
+		--distpath ../src-tauri/binaries --workpath /tmp/pyinstaller-build --specpath /tmp/pyinstaller-build \
+		--clean --noconfirm launcher.py
+	@cp src-tauri/binaries/media-organizer-backend \
+		"src-tauri/binaries/media-organizer-backend-$$(rustc -vV | sed -n 's/host: //p')"
+
+desktop: sidecar-build ## Build the desktop .deb: rebuild frontend w/ sidecar URL, compile Tauri, bundle
+	cd backend/frontend && VITE_API_BASE=http://127.0.0.1:8765 npm run build
+	cd src-tauri && cargo tauri build
 
 lint: ## Lint / typecheck (auto-detects stack)
 	@if [ -f backend/pyproject.toml ]; then cd backend && uv run ruff check .; \

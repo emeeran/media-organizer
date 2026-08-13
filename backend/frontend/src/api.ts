@@ -10,7 +10,9 @@ import type {
   RunPreview,
 } from "./types";
 
-const base = "";
+// Same-origin in web dev (Vite proxy). In the Tauri desktop build this is set
+// to the loopback sidecar URL (http://127.0.0.1:8765) at build time.
+const base = import.meta.env.VITE_API_BASE ?? "";
 
 async function asJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -24,6 +26,11 @@ async function asJson<T>(res: Response): Promise<T> {
   }
   return (await res.json()) as T;
 }
+
+export const isBackendReady = (): Promise<boolean> =>
+  fetch(base + "/health")
+    .then((r) => r.ok)
+    .catch(() => false);
 
 export const createRun = (cfg: RunConfig): Promise<RunCreated> =>
   fetch(base + "/runs", {
@@ -41,6 +48,17 @@ export const confirmRun = (id: string): Promise<BatchRecord> =>
     headers: { "Content-Type": "application/json" },
     body: "{}",
   }).then(asJson<BatchRecord>);
+
+/** Override the auto-chosen keeper per group and recompute the plan (#8). */
+export const overrideKeepers = (
+  runId: string,
+  overrides: Record<string, string>,
+): Promise<RunPreview> =>
+  fetch(base + `/runs/${encodeURIComponent(runId)}/keepers`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ overrides }),
+  }).then(asJson<RunPreview>);
 
 export const discardRun = (id: string): Promise<void> =>
   fetch(base + `/runs/${encodeURIComponent(id)}`, { method: "DELETE" }).then(() => undefined);

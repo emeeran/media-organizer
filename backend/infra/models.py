@@ -60,6 +60,7 @@ class DuplicateGroupRow(Base):
     keeper_path: Mapped[str] = mapped_column(nullable=False)
     member_paths: Mapped[str] = mapped_column(nullable=False)  # JSON text
     dupe_paths: Mapped[str] = mapped_column(nullable=False)  # JSON text
+    members_json: Mapped[str | None]  # per-file metadata for the UI (UI #7)
 
 
 class OperationRow(Base):

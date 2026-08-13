@@ -11,13 +11,24 @@ from domain.model import (
 )
 
 
-def elect_keeper(group: DuplicateGroup, strategy: RetentionStrategy) -> _Item:
+def elect_keeper(
+    group: DuplicateGroup,
+    strategy: RetentionStrategy,
+    forced_keeper_path: str | None = None,
+) -> _Item:
     """Return exactly one Keeper per group (FR-12) using the strategy (§8.2).
 
     ``Original``  → earliest capture date (mtime fallback), then min path.
     ``MostRecent``→ latest capture date (mtime fallback), then min path.
     ``Largest``   → greatest size; tie → earliest capture (mtime fallback), then min path.
+
+    If ``forced_keeper_path`` is given and matches a group member, that member is
+    returned directly — this is the user's manual keeper override (UI #8).
     """
+    if forced_keeper_path is not None:
+        for m in group.members:
+            if m.path == forced_keeper_path:
+                return m
     members = sorted(group.members, key=lambda m: m.path)
 
     def effective_date(m: _Item) -> datetime | None:

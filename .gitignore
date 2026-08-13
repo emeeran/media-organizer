@@ -24,3 +24,6 @@ dist/
 
 # ---- Go ----
 backend/bin/
+
+# ---- Tauri / desktop build outputs ----
+src-tauri/binaries/

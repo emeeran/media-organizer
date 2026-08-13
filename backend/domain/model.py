@@ -46,6 +46,20 @@ class NotPreviewed(OrganizerError):
     http_status = status.HTTP_409_CONFLICT
 
 
+class RunNotInMemory(OrganizerError):
+    """In-memory snapshot gone (e.g. backend restart); replan needs a live run (UI #8)."""
+
+    code = "run_not_in_memory"
+    http_status = status.HTTP_409_CONFLICT
+
+
+class InvalidKeeper(OrganizerError):
+    """A keeper-override path is not a member of its group (UI #8)."""
+
+    code = "invalid_keeper"
+    http_status = status.HTTP_400_BAD_REQUEST
+
+
 class AlreadyExecuted(OrganizerError):
     code = "already_executed"
     http_status = status.HTTP_409_CONFLICT
@@ -247,6 +261,16 @@ class Operation(BaseModel):
     dest_fingerprint_at_exec: str | None = None
 
 
+class GroupMember(BaseModel):
+    """One file in a duplicate group, with the per-file metadata the UI shows."""
+
+    model_config = ConfigDict(extra="forbid")
+    path: str
+    media_kind: MediaKind
+    size_bytes: int
+    capture_date: str | None = None  # EXIF DateTimeOriginal (§8.2), None if absent
+
+
 class DuplicateGroupPreview(BaseModel):
     """One detected group + the elected Keeper + labeled Dupes (AG-2)."""
 
@@ -256,6 +280,7 @@ class DuplicateGroupPreview(BaseModel):
     member_paths: list[str]  # all members, lexicographically sorted (FR-24)
     keeper_path: str  # exactly one (FR-12)
     dupes: list[str]  # non-keepers, each labeled dupe-<n> in plan (FR-23/24)
+    members: list[GroupMember] = []  # per-file metadata for the UI (size, EXIF date)
 
 
 class SkippedItem(BaseModel):

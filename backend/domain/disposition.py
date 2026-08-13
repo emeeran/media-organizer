@@ -54,12 +54,16 @@ def plan_operations(
     root: Path,
     gateway: FilesystemGateway,
     geocoder: Geocoder,
+    forced_keepers: dict[str, str] | None = None,
 ) -> list[Operation]:
     """Build the validated, collision-free Operation batch (§8.4, §8.5, FR-28).
 
     Pure w.r.t. the gateway's *read* side (exists/list_dir) — no mutation occurs
     here (NFR-5). Determinism: members are path-sorted; operations are seq-sorted
     by source path (NFR-4).
+
+    ``forced_keepers`` maps group_id → a member path the user manually chose as
+    keeper (UI #8); it overrides the retention strategy for those groups.
     """
     used: set[str] = set()  # global set of destination paths within this Run
     ops: list[Operation] = []
@@ -72,7 +76,8 @@ def plan_operations(
 
     # 1. Number dupes per group (FR-23/24, A4) and elect keepers (FR-12).
     for group in groups:
-        keeper = elect_keeper(group, config.retention_strategy)
+        forced = (forced_keepers or {}).get(group.group_id)
+        keeper = elect_keeper(group, config.retention_strategy, forced_keeper_path=forced)
         keeper_paths.add(keeper.path)
         dupes = sorted((m for m in group.members if m.path != keeper.path), key=lambda m: m.path)
         for n, dupe in enumerate(dupes, start=1):
