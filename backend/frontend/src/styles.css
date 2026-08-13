@@ -453,6 +453,15 @@ button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 8
    Duplicate groups (compact cards)
    ============================================================ */
 .groups { display: flex; flex-direction: column; gap: 10px; }
+
+/* Virtualized gallery (react-virtuoso) — only visible rows kept in the DOM (#8).
+   Height is viewport-tied; tune the offset if the results header changes. */
+.gallery-wrap { display: flex; flex-direction: column; gap: 8px; }
+.groups-virtuoso { height: calc(100vh - 220px); min-height: 320px; }
+.groups-virtuoso .group { margin-bottom: 10px; }
+.groups-virtuoso::-webkit-scrollbar { width: 10px; }
+.groups-virtuoso::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 999px; }
+.groups-virtuoso::-webkit-scrollbar-track { background: transparent; }
 .group {
   background: var(--panel);
   border: 1px solid var(--border);

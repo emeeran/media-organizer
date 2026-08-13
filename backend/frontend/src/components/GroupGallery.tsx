@@ -1,4 +1,5 @@
 import { memo, useCallback, useRef, useState } from "react";
+import { Virtuoso } from "react-virtuoso";
 import { overrideKeepers } from "../api";
 import type { ApiError, DuplicateGroupPreview, RunPreview } from "../types";
 import Thumbnail from "./Thumbnail";
@@ -33,7 +34,7 @@ interface RowProps {
 
 /** One duplicate group. Memoized with a value comparator so a keeper override
  * (which rebuilds every group object) only re-renders the group whose keeper
- * changed — not the whole gallery (#9b). */
+ * changed — not the visible window (#9b). */
 const GroupRow = memo(
   function GroupRow({ group, index, runId, anyPending, isPending, onPick }: RowProps) {
     return (
@@ -105,9 +106,10 @@ const GroupRow = memo(
     prev.group.member_paths.join("\n") === next.group.member_paths.join("\n"),
 );
 
-/** Duplicates view: compact thumbnail rows with a corner KEEPER badge and one
- * condensed metadata line. Destinations live in the Organize tab's MovePlan.
- * Non-keepers are clickable to override the keeper choice (#8). */
+/** Duplicates view: compact thumbnail rows windowed via react-virtuoso so
+ * hundreds of groups stay smooth (only visible rows are in the DOM, #8).
+ * Destinations live in the Organize tab's MovePlan. Non-keepers are clickable
+ * to override the keeper choice (#8). */
 function GroupGallery({ groups, runId, onReplanned }: Props) {
   const [pendingGroup, setPendingGroup] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -138,19 +140,22 @@ function GroupGallery({ groups, runId, onReplanned }: Props) {
   }
 
   return (
-    <div className="groups">
+    <div className="gallery-wrap">
       {err && <div className="error">⚠ {err}</div>}
-      {groups.map((g, i) => (
-        <GroupRow
-          key={g.group_id}
-          group={g}
-          index={i}
-          runId={runId}
-          anyPending={!!pendingGroup}
-          isPending={pendingGroup === g.group_id}
-          onPick={pick}
-        />
-      ))}
+      <Virtuoso
+        className="groups-virtuoso"
+        data={groups}
+        itemContent={(i, g) => (
+          <GroupRow
+            group={g}
+            index={i}
+            runId={runId}
+            anyPending={!!pendingGroup}
+            isPending={pendingGroup === g.group_id}
+            onPick={pick}
+          />
+        )}
+      />
     </div>
   );
 }
