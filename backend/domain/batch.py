@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from domain.disposition import _resolve_collision, _split_name
+from domain.disposition import _norm_key, _resolve_collision, _split_name
 from domain.model import (
     Operation,
     OperationKind,
@@ -25,7 +25,7 @@ def resolve_existing_destinations(
     proceeds into the existing folder without ever overwriting (NFR-3). Inverse
     sources follow the final destinations so undo still restores every file.
     """
-    used: set[str] = set()
+    used: set[str] = set()  # case-folded keys (SMB destinations are case-insensitive)
     for op in sorted(operations, key=lambda o: o.seq):
         if op.kind is not OperationKind.MOVE or op.destination is None:
             continue
@@ -49,16 +49,19 @@ def validate_batch(
         if op.kind is OperationKind.MOVE:
             if op.destination is None:
                 raise ValidationFailed(f"MOVE op missing destination: {op.source}")
-            # (a) global destination uniqueness (FR-26/22, NFR-15)
-            if op.destination in destinations:
+            # (a) global destination uniqueness (FR-26/22, NFR-15) — case-folded:
+            # SMB destinations are case-insensitive, so names differing only by
+            # case would collide on disk despite differing as strings.
+            key = _norm_key(op.destination)
+            if key in destinations:
                 raise ValidationFailed(
                     "duplicate destination",
                     details={
                         "destination": op.destination,
-                        "sources": [destinations[op.destination].source, op.source],
+                        "sources": [destinations[key].source, op.source],
                     },
                 )
-            destinations[op.destination] = op
+            destinations[key] = op
             # (d) destination rooted under an allowed root
             if not _under_allowed_root(Path(op.destination), root, allowed_roots):
                 raise ValidationFailed(
@@ -71,12 +74,12 @@ def validate_batch(
                 or not op.inverse_destination
             ):
                 raise ValidationFailed(f"ill-formed inverse for {op.source}")
-        sources.add(op.source)
+        sources.add(_norm_key(op.source))
 
     for op in ops:
         if op.kind is OperationKind.MOVE and op.destination is not None:
             # NFR-15 invariant: destinations are disjoint from sources.
-            if op.destination in sources:
+            if _norm_key(op.destination) in sources:
                 raise ValidationFailed(
                     "destination collides with a source path",
                     details={"destination": op.destination},

@@ -25,6 +25,18 @@ def _split_name(filename: str) -> tuple[str, str]:
     return filename, ""
 
 
+def _norm_key(path: str) -> str:
+    """Case-folded comparison key for destination uniqueness.
+
+    SMB/CIFS destinations are case-insensitive: names differing only by case
+    look distinct to a case-sensitive check but collide on disk. Folding the
+    case for *collision bookkeeping only* (final names keep their original
+    case) is safe on case-sensitive filesystems too — worst case an extra
+    " (<c>)" suffix is appended.
+    """
+    return path.casefold()
+
+
 def _resolve_collision(
     base_stem: str,
     ext_raw: str,
@@ -35,17 +47,18 @@ def _resolve_collision(
     """Return a unique filename, appending `` (<c>)`` before the extension (FR-26).
 
     ``c`` starts at 2 and increments until the name is unique both across the Run
-    (``used``) and against the live filesystem.
+    (``used``, compared case-insensitively for SMB destinations) and against the
+    live filesystem.
     """
     ext = f".{ext_raw}" if ext_raw else ""
     candidate = f"{base_stem}{ext}"
     c = 2
     full = str(directory / candidate)
-    while full in used or gateway.exists(full):
+    while _norm_key(full) in used or gateway.exists(full):
         candidate = f"{base_stem} ({c}){ext}"
         full = str(directory / candidate)
         c += 1
-    used.add(full)
+    used.add(_norm_key(full))
     return candidate
 
 
