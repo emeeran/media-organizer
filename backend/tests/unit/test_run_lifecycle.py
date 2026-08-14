@@ -373,10 +373,13 @@ def test_confirm_twice_is_already_executed_fr31(
     assert r.json()["code"] == "already_executed"
 
 
-def test_confirm_revalidates_and_refuses_on_collision_fr28(
+def test_confirm_revalidates_and_appends_on_collision_fr28(
     client, wait_for_state, make_tree, fingerprint_patch
 ):
-    """FR-28 AC1: confirm re-validates; a planted collision → 409 validation_failed."""
+    """FR-28 AC1 (updated): confirm re-validates; a file planted at a planned
+    destination no longer refuses — the move proceeds with the appended
+    " (<c>)" collision suffix, the planted file is never overwritten (NFR-3),
+    and undo still restores the original path."""
     root = make_tree()
     _write(root, "a.jpg", b"same")
     _write(root, "b.jpg", b"same")
@@ -388,9 +391,19 @@ def test_confirm_revalidates_and_refuses_on_collision_fr28(
     dst.write_bytes(b"planted")
 
     r = client.post(f"/runs/{run_id}/confirm")
-    assert r.status_code == 409
-    assert r.json()["code"] == "validation_failed"
-    assert dst.read_bytes() == b"planted"  # nothing moved
+    assert r.status_code == 200
+    assert dst.read_bytes() == b"planted"  # never overwritten
+    # The dupe landed beside it with the appended suffix.
+    suffixed = dst.with_name(dst.stem + " (2)" + dst.suffix)
+    assert suffixed.exists()
+    assert not Path(move_op["source"]).exists()
+    # The executed batch records the suffixed destination (undo-safe)…
+    executed = next(op for op in r.json()["operations"] if op["kind"] == "move")
+    assert Path(executed["destination"]) == suffixed
+    # …and undo restores the original path.
+    u = client.post("/undo/last")
+    assert u.status_code == 200
+    assert Path(move_op["source"]).exists()
 
 
 # --- FR-33 / FR-35 / NFR-3: undo (e2e) ------------------------------------- #

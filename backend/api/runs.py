@@ -11,7 +11,12 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from config import Settings
-from domain.batch import _under_allowed_root, execute_batch, validate_batch
+from domain.batch import (
+    _under_allowed_root,
+    execute_batch,
+    resolve_existing_destinations,
+    validate_batch,
+)
 from domain.model import (
     AlreadyExecuted,
     BatchRecord,
@@ -189,6 +194,10 @@ def confirm_run(
     operations = stores.load_operations(run_id)
     cfg = RunConfig(**json.loads(run["config_json"]))
     root = Path(cfg.destination_root or cfg.source_trees[0]).resolve()
+    # Destination files that appeared since planning (e.g. leftovers from an
+    # interrupted earlier run) are re-resolved with an appended " (<c>)" suffix
+    # instead of failing validation — the move proceeds into the existing folder.
+    resolve_existing_destinations(operations, gateway)
     # Re-validate before side effects (FR-28 AC1).
     try:
         validate_batch(operations, root, _STATE["settings"].allowed_roots, gateway)

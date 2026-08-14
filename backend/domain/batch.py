@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from domain.disposition import _resolve_collision, _split_name
 from domain.model import (
     Operation,
     OperationKind,
@@ -9,6 +10,33 @@ from domain.model import (
 )
 from domain.organization import is_within
 from domain.ports import FilesystemGateway
+
+
+def resolve_existing_destinations(
+    operations: list[Operation], gateway: FilesystemGateway
+) -> list[Operation]:
+    """Re-resolve MOVE destinations that already exist on disk at confirm time.
+
+    The plan resolves collisions when it is built; destination files that
+    appeared since then (e.g. leftovers from an interrupted earlier run) would
+    otherwise fail validation. Instead of refusing, each conflicting destination
+    is re-resolved with the plan-time collision grammar — `` (<c>)`` appended
+    before the extension until unique within the batch and on disk — so the move
+    proceeds into the existing folder without ever overwriting (NFR-3). Inverse
+    sources follow the final destinations so undo still restores every file.
+    """
+    used: set[str] = set()
+    for op in sorted(operations, key=lambda o: o.seq):
+        if op.kind is not OperationKind.MOVE or op.destination is None:
+            continue
+        dest = Path(op.destination)
+        stem, ext_raw = _split_name(dest.name)
+        filename = _resolve_collision(stem, ext_raw, dest.parent, used, gateway)
+        new_destination = str(dest.parent / filename)
+        if new_destination != op.destination:
+            op.destination = new_destination
+            op.inverse_source = new_destination
+    return operations
 
 
 def validate_batch(
