@@ -101,14 +101,23 @@ def _under_allowed_root(path: Path, root: Path, allowed_roots: list[str]) -> boo
     return False
 
 
-def execute_batch(ops: list[Operation], gateway: FilesystemGateway) -> list[Operation]:
+def execute_batch(
+    ops: list[Operation],
+    gateway: FilesystemGateway,
+    on_progress=None,
+) -> list[Operation]:
     """Apply MOVEs in seq order; on failure roll back via inverses (FR-29, NFR-3).
 
     Returns ops with the undo-safety snapshot (dest_size_at_exec /
     dest_fingerprint_at_exec) populated. Rollback is best-effort for already-applied
     moves. The gateway refuses to overwrite an existing destination (NFR-3).
+
+    ``on_progress(done, total)`` is invoked after each applied move so the caller
+    can surface live progress (SSE) during long batches.
     """
     ordered = sorted(ops, key=lambda o: o.seq)
+    moves_total = sum(1 for op in ordered if op.kind is OperationKind.MOVE)
+    moves_done = 0
     applied: list[Operation] = []
     try:
         for op in ordered:
@@ -119,6 +128,9 @@ def execute_batch(ops: list[Operation], gateway: FilesystemGateway) -> list[Oper
             op.dest_size_at_exec = gateway.size(op.destination)
             op.dest_fingerprint_at_exec = gateway.quick_fingerprint(op.destination)
             applied.append(op)
+            moves_done += 1
+            if on_progress is not None:
+                on_progress(moves_done, moves_total)
     except Exception:
         # Roll back already-applied ops in reverse seq order (FR-29).
         for done in reversed(applied):

@@ -70,17 +70,49 @@ function fmtEta(sec: number): string {
   return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 }
 
-/** Progress label with files/sec + ETA, derived from the SSE event stream. */
+/** Progress label with %, files/sec + ETA, derived from the SSE event stream. */
+const PHASE_LABELS: Record<string, string> = {
+  scanning: "Scanning",
+  detecting: "Detecting",
+  planning: "Planning",
+  executing: "Moving files",
+  previewed: "Preview ready",
+};
+
 function progressText(p: ProgressPayload | null, startedAt: number | null): string {
   if (!p) return "Starting run…";
   const total = p.total ?? 0;
   const cur = `${p.current}${total ? `/${total}` : ""}`;
+  const pctLabel = total ? ` (${Math.round((p.current / total) * 100)}%)` : "";
+  const elapsed = startedAt ? (Date.now() - startedAt) / 1000 : 0;
+  const rate = elapsed > 1 && p.current > 0 ? p.current / elapsed : 0;
+  const label = PHASE_LABELS[p.phase] ?? p.phase;
+  if (rate > 0 && total && p.current < total) {
+    return `${label}: ${cur}${pctLabel} · ${rate.toFixed(0)}/s · ETA ${fmtEta(
+      (total - p.current) / rate
+    )}`;
+  }
+  return `${label}: ${cur}${pctLabel}`;
+}
+
+/** Two-line variant for the prominent card: big headline + rate/ETA sub-line. */
+function progressParts(
+  p: ProgressPayload,
+  startedAt: number | null
+): { head: string; sub: string } {
+  const total = p.total ?? 0;
+  const cur = `${p.current}${total ? `/${total}` : ""}`;
+  const pct = total ? ` (${Math.round((p.current / total) * 100)}%)` : "";
+  const head = `${PHASE_LABELS[p.phase] ?? p.phase}: ${cur}${pct}`;
   const elapsed = startedAt ? (Date.now() - startedAt) / 1000 : 0;
   const rate = elapsed > 1 && p.current > 0 ? p.current / elapsed : 0;
   if (rate > 0 && total && p.current < total) {
-    return `${p.phase}: ${cur} · ${rate.toFixed(0)}/s · ETA ${fmtEta((total - p.current) / rate)}`;
+    return {
+      head,
+      sub: `${rate.toFixed(0)}/s · ETA ${fmtEta((total - p.current) / rate)}`,
+    };
   }
-  return `${p.phase}: ${cur}`;
+  return { head, sub: "" };
 }
 
 export default function App() {
@@ -149,6 +181,9 @@ export default function App() {
         if (p.state === "previewed") {
           setPreview(p);
           setPhase("previewed");
+        } else if (p.state === "executed") {
+          setPreview(p);
+          setPhase("executed");
         } else if (p.state === "failed") {
           setError(p.error?.message ?? "run failed");
           setPhase("failed");
@@ -193,13 +228,19 @@ export default function App() {
   const doMove = async () => {
     setConfirmMove(false);
     if (!runId) return;
+    setProgress(null);
+    runStartRef.current = Date.now();
     setPhase("executing");
+    // Stream live move progress (EXECUTING events) while the batch runs.
+    startStreaming(runId);
     try {
       setLastBatch(await confirmRun(runId));
       setPhase("executed");
     } catch (e) {
       setError((e as ApiError).message);
       setPhase("failed");
+    } finally {
+      stopStream();
     }
   };
 
@@ -318,6 +359,10 @@ export default function App() {
     <div className="sidebar-actions">
       {phase === "running" ? (
         <p className="rail-hint muted">Scanning… switch to Duplicates to cancel.</p>
+      ) : phase === "executing" ? (
+        <p className="rail-hint progress-inline">
+          {progressText(progress, runStartRef.current)}
+        </p>
       ) : !hasPreview ? (
         <p className="rail-hint muted">Run a Scan in the Duplicates tab first.</p>
       ) : phase === "previewed" ? (
@@ -407,17 +452,29 @@ export default function App() {
           <>
             {!backendReady && <div className="status">Starting backend…</div>}
             {error && <div className="error">⚠ {error}</div>}
-            {phase === "running" && (
-              <div className="progress" role="status" aria-live="polite">
+            {(phase === "running" || phase === "executing") && (
+              <div className="progress prominent" role="status" aria-live="polite">
                 <div className="track">
                   <div className="fill" style={{ width: `${progress?.total ? pct : 35}%` }} />
                 </div>
                 <div className="label">
-                  {progressText(progress, runStartRef.current)}
+                  {progress
+                    ? (() => {
+                        const { head, sub } = progressParts(progress, runStartRef.current);
+                        return (
+                          <>
+                            {head}
+                            {sub && <small>{sub}</small>}
+                          </>
+                        );
+                      })()
+                    : phase === "executing"
+                      ? "Moving files…"
+                      : "Starting run…"}
                 </div>
               </div>
             )}
-            {phase !== "running" &&
+            {phase !== "running" && phase !== "executing" &&
               (preview ? (
                 <section className="results">
                   <div className="results-head">
@@ -464,17 +521,29 @@ export default function App() {
           <>
             {!backendReady && <div className="status">Starting backend…</div>}
             {error && <div className="error">⚠ {error}</div>}
-            {phase === "running" && (
-              <div className="progress" role="status" aria-live="polite">
+            {(phase === "running" || phase === "executing") && (
+              <div className="progress prominent" role="status" aria-live="polite">
                 <div className="track">
                   <div className="fill" style={{ width: `${progress?.total ? pct : 35}%` }} />
                 </div>
                 <div className="label">
-                  {progressText(progress, runStartRef.current)}
+                  {progress
+                    ? (() => {
+                        const { head, sub } = progressParts(progress, runStartRef.current);
+                        return (
+                          <>
+                            {head}
+                            {sub && <small>{sub}</small>}
+                          </>
+                        );
+                      })()
+                    : phase === "executing"
+                      ? "Moving files…"
+                      : "Starting run…"}
                 </div>
               </div>
             )}
-            {phase !== "running" &&
+            {phase !== "running" && phase !== "executing" &&
               (preview ? (
                 <section className="results">
                   <div className="results-head">

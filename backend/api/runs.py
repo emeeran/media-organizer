@@ -198,10 +198,24 @@ def confirm_run(
     # interrupted earlier run) are re-resolved with an appended " (<c>)" suffix
     # instead of failing validation — the move proceeds into the existing folder.
     resolve_existing_destinations(operations, gateway)
+
+    # Live move progress: emit EXECUTING events (time-throttled) to the snapshot
+    # so the SSE stream surfaces them; large batches otherwise look frozen.
+    import time as _time
+
+    _last_emit = 0.0
+
+    def _emit_move_progress(done: int, total: int) -> None:
+        nonlocal _last_emit
+        now = _time.monotonic()
+        if snap is not None and (now - _last_emit >= 0.25 or done == total):
+            _last_emit = now
+            snap.emit(RunState.EXECUTING, done, total, "moving files")
+
     # Re-validate before side effects (FR-28 AC1).
     try:
         validate_batch(operations, root, _STATE["settings"].allowed_roots, gateway)
-        executed = execute_batch(operations, gateway)
+        executed = execute_batch(operations, gateway, on_progress=_emit_move_progress)
     except OrganizerError:
         stores.set_run_state(
             run_id,

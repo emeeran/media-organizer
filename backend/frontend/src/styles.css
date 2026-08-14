@@ -338,6 +338,55 @@ button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 8
 }
 .progress .label { margin-top: 6px; font-size: 12px; color: var(--muted); }
 
+/* Prominent progress (scan + move) — a big visible card, thick bar, big text.
+   Sized ~2x the original: 24px track, 28px headline, 18px sub-line. */
+.progress.prominent {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 28px 32px;
+  background: var(--panel);
+  border: 2px solid var(--border-2);
+  border-left: 6px solid var(--accent);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+.progress.prominent .track {
+  height: 24px;
+  border-radius: 999px;
+  background: var(--panel-3);
+  border: 1px solid var(--border);
+}
+.progress.prominent .fill {
+  background: linear-gradient(
+    90deg,
+    var(--accent),
+    color-mix(in srgb, var(--accent) 55%, var(--good))
+  );
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.progress.prominent .label {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.progress.prominent .label small {
+  display: block;
+  margin-top: 6px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--muted);
+}
+/* Sidebar inline progress while a move runs */
+.rail-hint.progress-inline {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ============================================================
    Results header + stat strip
    ============================================================ */
