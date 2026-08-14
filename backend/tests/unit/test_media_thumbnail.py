@@ -56,10 +56,11 @@ def test_thumb_unreadable_fr40_ac4(client, tmp_path, monkeypatch):
     assert r.json()["code"] == "unreadable"
 
 
-def test_thumb_video_refused_fr40_ac5(client, tmp_path, monkeypatch):
-    """AC5: a video extension → 415 unsupported_media (no decode attempt)."""
+def test_thumb_corrupt_video_is_422_fr40_ac5(client, tmp_path, monkeypatch):
+    """AC5 (updated for #2 video thumbnails): a *corrupt* video → 422 unreadable.
+    Valid videos now return a first-keyframe JPEG (see test_video_thumbs.py)."""
     _allow_only(monkeypatch, tmp_path)
     (tmp_path / "clip.mp4").write_bytes(b"\x00\x00\x00")
     r = client.get("/media/thumb", params={"path": str(tmp_path / "clip.mp4")})
-    assert r.status_code == 415
-    assert r.json()["code"] == "unsupported_media"
+    assert r.status_code == 422
+    assert r.json()["code"] == "unreadable"

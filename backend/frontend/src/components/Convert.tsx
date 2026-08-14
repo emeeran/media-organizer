@@ -56,19 +56,19 @@ export default function Convert({ defaultSource, disabled = false }: Props) {
   return (
     <div className="convert-tool">
       <div className="form-section-title">
-        <span>Convert PNG → JPG</span>
+        <span>Convert PNG/HEIC → JPG</span>
       </div>
       <input
         type="text"
         value={source}
         onChange={(e) => setSource(e.target.value)}
-        placeholder="Folder containing PNGs"
+        placeholder="Folder containing PNG/HEIC files"
         disabled={lock}
         aria-label="PNG source folder"
       />
       <div className="convert-actions">
         <button type="button" className="ghost" onClick={doPreview} disabled={lock || !source.trim()}>
-          {loading ? "Listing…" : "Preview PNGs"}
+          {loading ? "Listing…" : "Preview files"}
         </button>
         {previewPaths && previewPaths.length > 0 && (
           <button
@@ -85,11 +85,11 @@ export default function Convert({ defaultSource, disabled = false }: Props) {
       {previewPaths && (
         <div className="convert-preview">
           {previewPaths.length === 0 ? (
-            <p className="rail-hint muted">No PNG files found in that folder.</p>
+            <p className="rail-hint muted">No PNG/HEIC files found in that folder.</p>
           ) : (
             <>
               <p className="rail-hint">
-                <b>{previewPaths.length}</b> PNG file{previewPaths.length === 1 ? "" : "s"} found
+                <b>{previewPaths.length}</b> file{previewPaths.length === 1 ? "" : "s"} found
               </p>
               <details>
                 <summary>show first 20</summary>
@@ -139,9 +139,9 @@ export default function Convert({ defaultSource, disabled = false }: Props) {
           onClick={() => setConfirming(false)}
         >
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>Convert {previewPaths.length} PNG → JPG?</h3>
+            <h3>Convert {previewPaths.length} → JPG?</h3>
             <p className="muted">
-              Each JPG is written beside its PNG, then the <b>original PNG is deleted</b>.
+              Each JPG is written beside its original, then the <b>original is deleted</b>.
               This <b>cannot be undone</b>.
             </p>
             <div className="modal-actions">

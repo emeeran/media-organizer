@@ -12,7 +12,7 @@ from adapters.fingerprint import PillowFingerprinter, PyAVFingerprinter
 from adapters.metadata import PillowMetadataReader
 from config import Settings
 from domain.batch import validate_batch
-from domain.detector import form_duplicate_groups
+from domain.detector import exact_duplicate_groups, form_duplicate_groups
 from domain.disposition import plan_operations
 from domain.model import (
     ContentFingerprint,
@@ -30,6 +30,7 @@ from domain.model import (
     RunPreview,
     RunState,
     RunSummary,
+    Sensitivity,
     SkippedItem,
     UnsupportedFormat,
     _Item,
@@ -107,6 +108,30 @@ class RunSnapshot:
             }
 
 
+# Sensitivity preset → matcher thresholds (§11 defaults = BALANCED).
+_SENSITIVITY_THRESHOLDS: dict[Sensitivity, dict[str, float]] = {
+    Sensitivity.STRICT: {
+        "photo_phash_threshold": 4,
+        "photo_ahash_threshold": 1,
+        "photo_histogram_correlation": 0.995,
+    },
+    Sensitivity.BALANCED: {},  # SPEC §11 calibrated defaults (no override)
+    Sensitivity.LOOSE: {
+        "photo_phash_threshold": 8,
+        "photo_ahash_threshold": 3,
+        "photo_histogram_correlation": 0.95,
+    },
+}
+
+
+def _apply_sensitivity(config: RunConfig) -> RunConfig:
+    """Overlay the preset's thresholds onto the config (BALANCED = untouched)."""
+    overrides = _SENSITIVITY_THRESHOLDS.get(config.sensitivity)
+    if not overrides:
+        return config
+    return config.model_copy(update=overrides)
+
+
 class JobManager:
     """Drives Run pipelines as background threads (§9). Thread-safe."""
 
@@ -166,6 +191,7 @@ class JobManager:
                 snap.state = RunState.DETECTING
                 snap.emit(RunState.DETECTING, 0, len(items), "fingerprinting")
                 items = self._fingerprint_all(snap, config, items)
+                self._save_checkpoint(snap, config, items)  # crash-resume point (#9)
 
             snap.state = RunState.PLANNING
             snap.emit(RunState.PLANNING, 0, None, "planning disposition")
@@ -187,12 +213,112 @@ class JobManager:
             with snap.lock:
                 snap.preview = preview
                 snap.state = RunState.PREVIEWED
+            self.stores.delete_checkpoint(snap.run_id)  # completed — nothing to resume
             snap.emit(RunState.PREVIEWED, len(items), len(items), "preview ready")
         except _Cancelled:
             with snap.lock:
                 snap.state = RunState.DISCARDED
             self.stores.set_run_state(snap.run_id, RunState.DISCARDED)
             snap.emit(RunState.DISCARDED, snap.current, snap.total, "cancelled")
+        except Exception as exc:  # pragma: no cover — defensive
+            err = Error(code="run_failed", message=str(exc))
+            with snap.lock:
+                snap.error = err
+                snap.state = RunState.FAILED
+            self.stores.set_run_state(snap.run_id, RunState.FAILED, error=err)
+            snap.emit(RunState.FAILED, snap.current, snap.total, f"failed: {exc}")
+
+    def _save_checkpoint(self, snap: RunSnapshot, config: RunConfig, items: list[_Item]) -> None:
+        """Persist fingerprints + config after the (long) fingerprint phase so a
+        crashed backend can resume planning without re-decoding every file (#9)."""
+        try:
+            self.stores.save_checkpoint(
+                snap.run_id,
+                {
+                    "config": config.model_dump(mode="json"),
+                    "skipped": [s.model_dump(mode="json") for s in snap.skipped],
+                    "items": [
+                        {
+                            "path": it.path,
+                            "media_kind": it.media_kind.value,
+                            "size_bytes": it.size_bytes,
+                            "capture_date": it.capture_date,
+                            "mtime": it.mtime,
+                            "latitude": it.latitude,
+                            "longitude": it.longitude,
+                            "signature": it.signature,
+                            "fingerprint": it.fingerprint.model_dump(mode="json"),
+                        }
+                        for it in items
+                    ],
+                },
+            )
+        except Exception:
+            pass  # checkpointing must never fail the run
+
+    def resume(self, run_id: str) -> RunSnapshot | None:
+        """Rehydrate a run from its fingerprint checkpoint and continue at the
+        planning phase — no re-scan, no re-fingerprint (#9)."""
+        checkpoint = self.stores.load_checkpoint(run_id)
+        if checkpoint is None:
+            return None
+        config = RunConfig(**checkpoint["config"])
+        items = [
+            _Item(
+                path=i["path"],
+                media_kind=MediaKind(i["media_kind"]),
+                size_bytes=i["size_bytes"],
+                capture_date=i["capture_date"],
+                mtime=i["mtime"],
+                latitude=i["latitude"],
+                longitude=i["longitude"],
+                signature=i["signature"],
+                fingerprint=ContentFingerprint(**i["fingerprint"]),
+            )
+            for i in checkpoint["items"]
+        ]
+        snap = RunSnapshot(run_id=run_id, source_tree=config.source_trees[0])
+        snap.skipped = [SkippedItem(**s) for s in checkpoint["skipped"]]
+        with self._lock:
+            self._runs[run_id] = snap
+        # A crashed process may never have created (or may have lost) the runs
+        # row; preview persistence has an FK on it — create it if absent.
+        if self.stores.get_run(run_id) is None:
+            self.stores.create_run(run_id, config.source_trees[0], config, self.clock.now_utc_iso())
+        thread = threading.Thread(
+            target=self._resume_pipeline,
+            args=(snap, config, items),
+            daemon=True,
+            name=f"resume-{run_id}",
+        )
+        thread.start()
+        return snap
+
+    def _resume_pipeline(self, snap: RunSnapshot, config: RunConfig, items: list[_Item]) -> None:
+        """Continue a checkpointed run from planning onward."""
+        try:
+            snap.state = RunState.PLANNING
+            snap.emit(RunState.PLANNING, 0, None, "resuming from checkpoint")
+            groups, operations, summary, group_previews = self._plan(snap, config, items)
+            self.stores.persist_preview(snap.run_id, group_previews, operations)
+            preview = RunPreview(
+                run_id=snap.run_id,
+                state=RunState.PREVIEWED,
+                source_tree=config.source_trees[0],
+                source_trees=config.source_trees,
+                inventory_count=len(items),
+                skipped=list(snap.skipped),
+                groups=group_previews,
+                operations=operations,
+                summary=summary,
+            )
+            self.stores.set_preview(snap.run_id, preview)
+            self.stores.set_run_state(snap.run_id, RunState.PREVIEWED, summary=summary)
+            with snap.lock:
+                snap.preview = preview
+                snap.state = RunState.PREVIEWED
+            self.stores.delete_checkpoint(snap.run_id)  # consumed
+            snap.emit(RunState.PREVIEWED, len(items), len(items), "preview ready (resumed)")
         except Exception as exc:  # pragma: no cover — defensive
             err = Error(code="run_failed", message=str(exc))
             with snap.lock:
@@ -362,7 +488,14 @@ class JobManager:
         if config.run_mode is RunMode.ORGANIZE:
             groups = []  # no detection — every file is retained and organized
         else:
-            groups = form_duplicate_groups(items, config, _new_id)
+            config = _apply_sensitivity(config)
+            # Stage 0 — exact-dupe prefilter: byte-identical files group without
+            # any perceptual pass (and are excluded from the fingerprint stage).
+            exact_groups, exact_paths = exact_duplicate_groups(items, self.gateway, _new_id)
+            remaining = [it for it in items if it.path not in exact_paths]
+            snap.emit(RunState.DETECTING, len(exact_paths), len(items), "exact duplicates")
+            perceptual = form_duplicate_groups(remaining, config, _new_id)
+            groups = sorted(exact_groups + perceptual, key=lambda g: g.members[0].path)
         operations = plan_operations(items, groups, config, root, self.gateway, self.geocoder)
         validate_batch(operations, root, self.settings.allowed_roots, self.gateway)
 

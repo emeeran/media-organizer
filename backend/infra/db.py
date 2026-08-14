@@ -411,6 +411,125 @@ class SqliteStores:
                 row = c.execute(text("SELECT COUNT(*) AS c FROM batches")).mappings().fetchone()
             return int(row["c"])
 
+    # ---- Maintenance (#6) -------------------------------------------------- #
+
+    def vacuum(self) -> int:
+        """VACUUM (must run outside a transaction). Returns db size in bytes."""
+        with self._engine.connect() as c:
+            c.execution_options(isolation_level="AUTOCOMMIT")
+            c.execute(text("VACUUM"))
+        return self._db_path.stat().st_size
+
+    def prune_history(self, keep: int) -> int:
+        """Delete all but the newest ``keep`` batches (and their undo events).
+        Returns the number pruned."""
+        with self._engine.begin() as c:
+            row = c.execute(text("SELECT COUNT(*) AS c FROM batches")).mappings().fetchone()
+            total_batches = int(row["c"])
+            doomed = total_batches - keep
+            if doomed <= 0:
+                return 0
+            c.execute(
+                text(
+                    "DELETE FROM undo_events WHERE batch_id IN "
+                    "(SELECT batch_id FROM batches ORDER BY seq ASC LIMIT :n)"
+                ),
+                {"n": doomed},
+            )
+            c.execute(
+                text(
+                    "DELETE FROM batches WHERE batch_id IN "
+                    "(SELECT batch_id FROM batches ORDER BY seq ASC LIMIT :n)"
+                ),
+                {"n": doomed},
+            )
+            return doomed
+
+    # ---- Presets (#5) + app state (#12) ------------------------------------ #
+
+    def list_presets(self) -> list[dict]:
+        with self._engine.connect() as c:
+            rows = (
+                c.execute(text("SELECT name, config_json, created_at FROM presets ORDER BY name"))
+                .mappings()
+                .fetchall()
+            )
+            return [{"name": r["name"], "config": json.loads(r["config_json"])} for r in rows]
+
+    def upsert_preset(self, name: str, config_json: str, created_at: str) -> None:
+        with self._engine.begin() as c:
+            c.execute(
+                text(
+                    "INSERT INTO presets(name, config_json, created_at) VALUES (:n, :cfg, :at) "
+                    "ON CONFLICT(name) DO UPDATE SET config_json=:cfg"
+                ),
+                {"n": name, "cfg": config_json, "at": created_at},
+            )
+
+    def delete_preset(self, name: str) -> bool:
+        with self._engine.begin() as c:
+            res = c.execute(text("DELETE FROM presets WHERE name=:n"), {"n": name})
+            return res.rowcount > 0
+
+    def get_app_state(self, key: str) -> Any | None:
+        with self._engine.connect() as c:
+            row = (
+                c.execute(text("SELECT value_json FROM app_state WHERE key=:k"), {"k": key})
+                .mappings()
+                .fetchone()
+            )
+            return json.loads(row["value_json"]) if row else None
+
+    # ---- Run checkpoints (#9 resume) --------------------------------------- #
+
+    def save_checkpoint(self, run_id: str, payload: dict) -> None:
+        """Persist a fingerprint-phase checkpoint (items with computed
+        signatures + config) so a crashed scan can resume without re-decode."""
+        with self._engine.begin() as c:
+            c.execute(
+                text(
+                    "INSERT INTO app_state(key, value_json) VALUES (:k, :v) "
+                    "ON CONFLICT(key) DO UPDATE SET value_json=:v"
+                ),
+                {"k": f"checkpoint:{run_id}", "v": json.dumps(payload)},
+            )
+
+    def load_checkpoint(self, run_id: str) -> dict | None:
+        val = self.get_app_state(f"checkpoint:{run_id}")
+        return val if isinstance(val, dict) else None
+
+    def list_checkpoints(self) -> list[dict]:
+        with self._engine.connect() as c:
+            rows = (
+                c.execute(
+                    text("SELECT key, value_json FROM app_state WHERE key LIKE 'checkpoint:%'")
+                )
+                .mappings()
+                .fetchall()
+            )
+            out = []
+            for r in rows:
+                try:
+                    payload = json.loads(r["value_json"])
+                except ValueError:
+                    continue
+                out.append({"run_id": r["key"].split(":", 1)[1], **payload})
+            return out
+
+    def delete_checkpoint(self, run_id: str) -> None:
+        with self._engine.begin() as c:
+            c.execute(text("DELETE FROM app_state WHERE key=:k"), {"k": f"checkpoint:{run_id}"})
+
+    def set_app_state(self, key: str, value: Any) -> None:
+        with self._engine.begin() as c:
+            c.execute(
+                text(
+                    "INSERT INTO app_state(key, value_json) VALUES (:k, :v) "
+                    "ON CONFLICT(key) DO UPDATE SET value_json=:v"
+                ),
+                {"k": key, "v": json.dumps(value)},
+            )
+
     def _row_to_batch(self, row: RowMapping) -> BatchRecord:
         ops = [Operation(**o) for o in json.loads(row["operations_json"])]
         return BatchRecord(

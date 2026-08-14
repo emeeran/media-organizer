@@ -169,6 +169,19 @@ class RunMode(StrEnum):
     BOTH = "Dedupe+Organize"
 
 
+class Sensitivity(StrEnum):
+    """Detection strictness preset — maps onto the matcher thresholds.
+
+    STRICT: only near-identical pairs group (fewer false positives).
+    BALANCED: the SPEC §11 calibrated defaults.
+    LOOSE: also catches re-saves/edits more aggressively (more groups).
+    """
+
+    STRICT = "Balanced-Strict"
+    BALANCED = "Balanced"
+    LOOSE = "Balanced-Loose"
+
+
 class RunState(StrEnum):
     CREATED = "created"
     SCANNING = "scanning"
@@ -257,6 +270,7 @@ class RunConfig(BaseModel):
     rename_scheme: RenameScheme = RenameScheme.NONE  # items 9.4/9.5/9.6
     rename_custom_name: str | None = None  # base name when rename_scheme == CUSTOM (9.5)
     run_mode: RunMode = RunMode.BOTH  # Dedupe | Organize | both (standalone tools)
+    sensitivity: Sensitivity = Sensitivity.BALANCED  # detection strictness preset
     photo_formats: list[str] = Field(
         default_factory=lambda: list(_DEFAULT_PHOTO_FORMATS)
     )  # FR-3, A12

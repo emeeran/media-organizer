@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from domain.model import ContentFingerprint, DuplicateGroup, MediaKind, RunConfig, _Item
+from domain.ports import FilesystemGateway
 
 
 def hamming_bits(a: int, b: int) -> int:
@@ -78,6 +79,54 @@ def videos_equivalent(
         return False  # Stage 2a
     corr = pearson_correlation(list(da["color_histogram"]), list(db["color_histogram"]))
     return corr >= color_correlation  # Stage 2b
+
+
+def exact_duplicate_groups(
+    items: list[_Item],
+    gateway: FilesystemGateway,
+    id_provider: Callable[[], str] | None = None,
+) -> tuple[list[DuplicateGroup], set[str]]:
+    """Group byte-identical items via full-file md5 — no perceptual pass needed.
+
+    Returns (groups, member_paths). Byte-identity is a stronger signal than any
+    perceptual hash, so exact groups skip the fingerprint/decode stage entirely
+    (the NAS-backup case: thousands of copies never hit Pillow/PyAV).
+    """
+    by_hash: dict[tuple[str, str, str], list[_Item]] = {}
+    for it in items:
+        h = _full_file_md5(gateway, it.path)
+        by_hash.setdefault((it.media_kind.value, str(it.size_bytes), h), []).append(it)
+
+    groups: list[DuplicateGroup] = []
+    member_paths: set[str] = set()
+    idx = 0
+    for (kind_val, _size, _h), members in by_hash.items():
+        if len(members) < 2:
+            continue
+        idx += 1
+        members = sorted(members, key=lambda m: m.path)
+        member_paths.update(m.path for m in members)
+        groups.append(
+            DuplicateGroup(
+                group_id=(id_provider() if id_provider else f"exact-{idx:06d}"),
+                signature=f"md5:{idx}",
+                media_kind=MediaKind(kind_val),
+                members=members,
+            )
+        )
+    groups.sort(key=lambda g: g.members[0].path)
+    return groups, member_paths
+
+
+def _full_file_md5(gateway: FilesystemGateway, path: str) -> str:
+    """Streamed full-file md5 (exact means exact — not the 64 KiB quick fingerprint)."""
+    import hashlib
+
+    md5 = hashlib.md5()  # nosec: B324 — dupe bucketing, not cryptographic
+    with open(path, "rb") as f:  # noqa: SIM115 — gateway has no read; fine here
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            md5.update(chunk)
+    return md5.hexdigest()
 
 
 def form_duplicate_groups(

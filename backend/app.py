@@ -17,9 +17,11 @@ from api.convert import router as convert_router
 from api.health import router as health_router
 from api.history import router as history_router
 from api.media import router as media_router
+from api.presets import router as presets_router
 from api.runs import router as runs_router
 from api.settings import router as settings_router
 from api.undo import router as undo_router
+from api.utilities import router as utilities_router
 from config import load_settings
 from domain.model import Error, OrganizerError
 from infra.runtime import initialize_state, lifespan
@@ -39,6 +41,8 @@ def create_app() -> FastAPI:
     application.include_router(media_router)
     application.include_router(settings_router)
     application.include_router(convert_router)
+    application.include_router(utilities_router)
+    application.include_router(presets_router)
 
     @application.exception_handler(OrganizerError)
     async def _organizer_error_handler(_request: Request, exc: OrganizerError) -> JSONResponse:

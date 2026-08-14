@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from adapters.convert import PngToJpgConverter
+from adapters.convert import HeicToJpgConverter, PngToJpgConverter
 from domain.batch import _under_allowed_root
 from domain.model import PathNotAllowed
 from infra.runtime import _STATE
@@ -55,8 +55,14 @@ def convert_preview(body: ConvertPreviewBody) -> dict:
         )
 
     pngs = {str(p) for pattern in ("*.png", "*.PNG") for p in src.rglob(pattern) if p.is_file()}
-    pngs = sorted(pngs)
-    return {"count": len(pngs), "paths": pngs}
+    heics = {
+        str(p)
+        for pattern in ("*.heic", "*.HEIC", "*.heif", "*.HEIF")
+        for p in src.rglob(pattern)
+        if p.is_file()
+    }
+    paths = sorted(pngs | heics)
+    return {"count": len(paths), "paths": paths}
 
 
 @router.post("/convert/run", tags=["convert"])
@@ -66,7 +72,8 @@ def convert_run(body: ConvertRunBody) -> dict:
     DESTRUCTIVE and not undoable — callers must warn. Per-file failures are
     reported and skip that file (its PNG is left untouched).
     """
-    converter = PngToJpgConverter(quality=body.quality)
+    png_converter = PngToJpgConverter(quality=body.quality)
+    heic_converter = HeicToJpgConverter(quality=body.quality)
     results: list[dict] = []
     converted = failed = 0
     for raw in body.paths:
@@ -75,7 +82,11 @@ def convert_run(body: ConvertRunBody) -> dict:
         try:
             if not _allowlist_ok(resolved):
                 raise PathNotAllowed("path outside ALLOWED_ROOTS", details={"path": raw})
-            entry["jpg"] = converter.convert(str(resolved))
+            suffix = resolved.suffix.lower()
+            if suffix in (".heic", ".heif"):
+                entry["jpg"] = heic_converter.convert(str(resolved))
+            else:
+                entry["jpg"] = png_converter.convert(str(resolved))
             converted += 1
         except Exception as exc:  # per-file failure never aborts the batch
             failed += 1

@@ -104,6 +104,25 @@ class BatchRow(Base):
     operations_json: Mapped[str] = mapped_column(nullable=False)
 
 
+class PresetRow(Base):
+    """Saved RunConfig profiles (#5) — name is user-chosen, config is JSON."""
+
+    __tablename__ = "presets"
+
+    name: Mapped[str] = mapped_column(primary_key=True)
+    config_json: Mapped[str] = mapped_column(nullable=False)
+    created_at: Mapped[str] = mapped_column(nullable=False)
+
+
+class AppStateRow(Base):
+    """Runtime app state (scheduler settings, #12) — single-row key/value."""
+
+    __tablename__ = "app_state"
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    value_json: Mapped[str] = mapped_column(nullable=False)
+
+
 class UndoEventRow(Base):
     __tablename__ = "undo_events"
     __table_args__ = (Index("ix_undo_batch", "batch_id"),)

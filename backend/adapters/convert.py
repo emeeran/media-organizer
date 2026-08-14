@@ -84,3 +84,46 @@ class PngToJpgConverter:
             raise RuntimeError(f"JPG write failed for {png.name}")
         os.remove(png)
         return str(jpg_path)
+
+
+class HeicToJpgConverter(PngToJpgConverter):
+    """HEIC/HEIF → JPG — same safety shape as the PNG converter (#3).
+
+    Registers the pillow_heif opener once so Pillow can decode .heic/.heif;
+    EXIF carried over; original deleted only after a verified write.
+    """
+
+    _heif_registered = False
+
+    def __init__(self, quality: int = 90) -> None:
+        super().__init__(quality)
+        if not HeicToJpgConverter._heif_registered:
+            pillow_heif = _try_import("pillow_heif")
+            if pillow_heif is not None:
+                pillow_heif.register_heif_opener()
+            HeicToJpgConverter._heif_registered = True
+        self._heif = _try_import("pillow_heif")
+
+    def convert(self, path: str) -> str:
+        if self._image is None or self._heif is None:
+            raise UnsupportedFormat(
+                "Pillow/pillow_heif not installed; HEIC→JPG conversion unavailable"
+            )
+        src = Path(path).expanduser().resolve()
+        if src.suffix.lower() not in (".heic", ".heif"):
+            raise UnsupportedFormat(f"not a HEIC/HEIF: {src.name}")
+
+        jpg_path = self._unique_jpg_path(src)
+        with self._image.open(src) as img:
+            img.load()
+            exif_bytes = img.info.get("exif")
+            rgb = img.convert("RGB")
+            params: dict = {"format": "JPEG", "quality": self._quality}
+            if exif_bytes:
+                params["exif"] = exif_bytes
+            rgb.save(jpg_path, **params)
+
+        if not jpg_path.exists() or jpg_path.stat().st_size == 0:  # pragma: no cover
+            raise RuntimeError(f"JPG write failed for {src.name}")
+        os.remove(src)
+        return str(jpg_path)

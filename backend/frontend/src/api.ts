@@ -151,3 +151,130 @@ export const convertRun = (paths: string[], quality = 90): Promise<ConvertRunSum
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ paths, quality }),
   }).then(asJson<ConvertRunSummary>);
+
+// ---- Utilities batch (#1 cleanup, #8 health, #11 sanitize) ---- //
+
+export interface EmptyDirsPreview {
+  count: number;
+  dirs: string[];
+}
+
+export const emptyDirsPreview = (roots: string[]): Promise<EmptyDirsPreview> =>
+  fetch(base + "/cleanup/empty-dirs/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roots }),
+  }).then(asJson<EmptyDirsPreview>);
+
+export const emptyDirsRun = (dirs: string[]): Promise<{ removed: number }> =>
+  fetch(base + "/cleanup/empty-dirs/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dirs }),
+  }).then(asJson<{ removed: number }>);
+
+export interface HealthReport {
+  scanned: number;
+  zero_byte: string[];
+  unreadable: string[];
+}
+
+export const healthCheck = (roots: string[]): Promise<HealthReport> =>
+  fetch(base + "/utilities/health-check", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roots }),
+  }).then(asJson<HealthReport>);
+
+export interface SanitizePreview {
+  count: number;
+  renames: { path: string; new_name: string }[];
+}
+
+export const sanitizePreview = (
+  roots: string[],
+  style: "lowercase" | "title_case" | "spaces_to_underscores"
+): Promise<SanitizePreview> =>
+  fetch(base + "/sanitize/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roots, style }),
+  }).then(asJson<SanitizePreview>);
+
+export const sanitizeRun = (
+  renames: { path: string; new_name: string }[]
+): Promise<{ renamed: number; failed: number }> =>
+  fetch(base + "/sanitize/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ renames }),
+  }).then(asJson<{ renamed: number; failed: number }>);
+
+// ---- Presets (#5) / Maintenance (#6) / Schedule (#12) ---- //
+
+export interface Preset {
+  name: string;
+  config: RunConfig;
+}
+
+export const listPresets = (): Promise<{ presets: Preset[] }> =>
+  fetch(base + "/presets").then(asJson<{ presets: Preset[] }>);
+
+export const savePreset = (name: string, config: RunConfig): Promise<{ saved: string }> =>
+  fetch(base + `/presets/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ config }),
+  }).then(asJson<{ saved: string }>);
+
+export const deletePreset = (name: string): Promise<{ deleted: string }> =>
+  fetch(base + `/presets/${encodeURIComponent(name)}`, { method: "DELETE" }).then(
+    asJson<{ deleted: string }>
+  );
+
+export const runMaintenance = (
+  action: "vacuum" | "prune",
+  keep = 25
+): Promise<{ pruned?: number; bytes_before: number; bytes_after: number }> =>
+  fetch(base + "/maintenance", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, keep }),
+  }).then(asJson<{ pruned?: number; bytes_before: number; bytes_after: number }>);
+
+export interface ScheduleConfig {
+  enabled: boolean;
+  interval_minutes: number;
+  preset_name: string;
+}
+
+export const getSchedule = (): Promise<ScheduleConfig> =>
+  fetch(base + "/schedule").then(asJson<ScheduleConfig>);
+
+export const putSchedule = (cfg: ScheduleConfig): Promise<ScheduleConfig> =>
+  fetch(base + "/schedule", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(cfg),
+  }).then(asJson<ScheduleConfig>);
+
+// ---- Resume (#9) ---- //
+
+export interface ResumableCheckpoint {
+  run_id: string;
+  items: number;
+  source_trees: string[];
+}
+
+export const listResumable = (): Promise<{ checkpoints: ResumableCheckpoint[] }> =>
+  fetch(base + "/runs/resumable").then(asJson<{ checkpoints: ResumableCheckpoint[] }>);
+
+export const resumeRun = (runId: string): Promise<{ run_id: string; state: string }> =>
+  fetch(base + `/runs/${encodeURIComponent(runId)}/resume`, { method: "POST" }).then(
+    asJson<{ run_id: string; state: string }>
+  );
+
+export const discardCheckpoint = (runId: string): Promise<void> =>
+  fetch(base + `/runs/${encodeURIComponent(runId)}/checkpoint`, { method: "DELETE" }).then(
+    () => undefined
+  );

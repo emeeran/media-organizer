@@ -9,6 +9,17 @@ interface Props {
 }
 
 const STRATEGIES: NonNullable<RunConfig["retention_strategy"]>[] = ["Original", "MostRecent", "Largest"];
+const SENSITIVITIES: NonNullable<RunConfig["sensitivity"]>[] = ["Balanced-Strict", "Balanced", "Balanced-Loose"];
+const SENSITIVITY_LABELS: Record<string, string> = {
+  "Balanced-Strict": "Strict",
+  Balanced: "Balanced",
+  "Balanced-Loose": "Loose",
+};
+const SENSITIVITY_HINTS: Record<string, string> = {
+  "Balanced-Strict": "Only near-identical pairs group (fewest groups).",
+  Balanced: "The calibrated default.",
+  "Balanced-Loose": "Also catches re-saves/edits (more groups).",
+};
 const RUN_MODES: NonNullable<RunConfig["run_mode"]>[] = ["Dedupe", "Organize", "Dedupe+Organize"];
 const RUN_MODE_LABELS: Record<string, string> = {
   Dedupe: "Dedupe only",
@@ -113,6 +124,28 @@ export default function DetectForm({ config, onPatch, onScan, busy, configLocked
           />
           <span>Include RAW files</span>
         </label>
+        <div className="field">
+          <span>Sensitivity</span>
+          <div className="mode-seg" role="radiogroup" aria-label="Sensitivity">
+            {SENSITIVITIES.map((sv) => (
+              <button
+                key={sv}
+                type="button"
+                className={"mode-btn" + ((config.sensitivity ?? "Balanced") === sv ? " active" : "")}
+                onClick={() => onPatch({ sensitivity: sv })}
+                disabled={disabled || organizeOnly}
+                aria-pressed={(config.sensitivity ?? "Balanced") === sv}
+              >
+                {SENSITIVITY_LABELS[sv]}
+              </button>
+            ))}
+          </div>
+          <p className="rail-hint muted">
+            {organizeOnly
+              ? "Not used in Organize-only mode."
+              : SENSITIVITY_HINTS[config.sensitivity ?? "Balanced"]}
+          </p>
+        </div>
       </div>
 
       <div className="form-actions">

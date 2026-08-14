@@ -49,6 +49,29 @@ def _cache_path(settings: Any, resolved: Path, mtime: float, target: int) -> Pat
     return cache_dir / f"{key}.jpg"
 
 
+def _video_first_frame_jpeg(video: Path, target: int, image_module: Any) -> bytes:
+    """Extract the first decodable video frame via PyAV → JPEG bytes (#2).
+
+    Falls back to MediaUnsupported when PyAV is absent — callers surface that as
+    a 415 and the UI shows the ▶ placeholder, same as before.
+    """
+    av = _try_import("av")
+    if av is None:
+        raise MediaUnsupported("PyAV not installed; video thumbnails unavailable")
+    import io
+
+    with av.open(str(video)) as container:
+        stream = container.streams.video[0]
+        for frame in container.decode(stream):
+            img = frame.to_image()  # PIL Image
+            img = img.convert("RGB")
+            img.thumbnail((target, target))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=85)
+            return buf.getvalue()
+    raise MediaUnsupported("no decodable video frame", details={"path": str(video)})
+
+
 @router.get("/media/thumb", tags=["media"])
 def media_thumb(
     path: Annotated[str, Query(description="Absolute local path of a media item (FR-40).")],
@@ -62,10 +85,6 @@ def media_thumb(
         raise PathNotAllowed(
             "path outside ALLOWED_ROOTS (or allowlist empty)", details={"path": path}
         )
-
-    video_exts = {ext.lower() for ext in settings.video_formats}
-    if resolved.suffix.lower().lstrip(".") in video_exts:
-        raise MediaUnsupported("video thumbnails are not supported", details={"path": path})
 
     target = size or settings.thumbnail_size
 
@@ -90,13 +109,19 @@ def media_thumb(
     if image_module is None:  # pragma: no cover — host without the wheel
         raise MediaUnsupported("Pillow not installed; thumbnail unavailable")
 
+    video_exts_lower = {ext.lower() for ext in settings.video_formats}
+    is_video = resolved.suffix.lower().lstrip(".") in video_exts_lower
+
     try:
-        with image_module.open(resolved) as img:
-            img = img.convert("RGB")
-            img.thumbnail((target, target))
-            buf = BytesIO()
-            img.save(buf, format="JPEG", quality=85)
-            data = buf.getvalue()
+        if is_video:
+            data = _video_first_frame_jpeg(resolved, target, image_module)
+        else:
+            with image_module.open(resolved) as img:
+                img = img.convert("RGB")
+                img.thumbnail((target, target))
+                buf = BytesIO()
+                img.save(buf, format="JPEG", quality=85)
+                data = buf.getvalue()
     except Exception as exc:  # decode failure → 422 (FR-40 AC4), never a 500
         raise UnreadableMedia("thumbnail decode failed", details={"path": path}) from exc
 

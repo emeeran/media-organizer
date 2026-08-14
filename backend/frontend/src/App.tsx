@@ -7,6 +7,9 @@ import {
   isBackendReady,
   streamRun,
   undoLast,
+  listResumable,
+  resumeRun,
+  discardCheckpoint,
 } from "./api";
 import type {
   ApiError,
@@ -23,6 +26,7 @@ import HistoryView from "./components/HistoryView";
 import MovePlan from "./components/MovePlan";
 import OrganizeForm from "./components/OrganizeForm";
 import Settings from "./components/Settings";
+import Tools from "./components/Tools";
 import { exportReport, REPORT_FORMATS, type ReportFormat } from "./report";
 
 type Phase = "idle" | "running" | "previewed" | "executing" | "executed" | "failed";
@@ -46,6 +50,7 @@ const DEFAULT_CONFIG: RunConfig = {
   date_granularity: "month",
   include_raw: false,
   rename_scheme: "None",
+  sensitivity: "Balanced",
 };
 
 const THEME_KEY = "mo-theme";
@@ -197,6 +202,14 @@ export default function App() {
       stopStream();
     }
   };
+
+  // Crash-resume (#9): offer to continue a checkpointed scan on load.
+  const [resumable, setResumable] = useState<{ run_id: string; items: number }[] | null>(null);
+  useEffect(() => {
+    listResumable()
+      .then((r) => setResumable(r.checkpoints))
+      .catch(() => {});
+  }, []);
 
   const startStreaming = (id: string) => {
     stopStream();
@@ -443,13 +456,55 @@ export default function App() {
             <OrganizeForm config={config} onPatch={patch} configLocked={configLocked} />
             {organizeActions}
             <Convert defaultSource={config.source_trees[0] ?? ""} disabled={busy} />
+            <Tools defaultRoot={config.source_trees[0] ?? ""} disabled={busy} />
           </>
         )}
       </aside>
 
       <main className="content">
+        {resumable !== null && resumable.length > 0 && (
+          <div className="resume-banner">
+            <span>
+              Interrupted scan found ({resumable[0].items} files fingerprinted) — resume without
+              re-scanning?
+            </span>
+            <div className="convert-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={async () => {
+                  const cp = resumable[0];
+                  setResumable(null);
+                  await resumeRun(cp.run_id);
+                  setRunId(cp.run_id);
+                  activeRunId.current = cp.run_id;
+                  setPhase("running");
+                  setProgress(null);
+                  startStreaming(cp.run_id);
+                }}
+              >
+                Resume
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                onClick={async () => {
+                  await discardCheckpoint(resumable[0].run_id);
+                  setResumable([]);
+                }}
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
         {view === "settings" ? (
-          <Settings theme={theme} onTheme={setTheme} />
+          <Settings
+            theme={theme}
+            onTheme={setTheme}
+            config={config}
+            onApplyConfig={patch}
+          />
         ) : view === "organize" ? (
           <>
             {!backendReady && <div className="status">Starting backend…</div>}

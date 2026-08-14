@@ -97,6 +97,23 @@ def create_run(config: RunConfig) -> RunCreated:
     )
 
 
+@router.get("/runs/resumable", tags=["runs"])
+def list_resumable() -> dict:
+    """Checkpoints from interrupted fingerprint phases (crash-resume, #9)."""
+    stores: SqliteStores = _STATE["stores"]
+    checkpoints = stores.list_checkpoints()
+    return {
+        "checkpoints": [
+            {
+                "run_id": c["run_id"],
+                "items": len(c.get("items", [])),
+                "source_trees": c.get("config", {}).get("source_trees", []),
+            }
+            for c in checkpoints
+        ]
+    }
+
+
 @router.get("/runs/{run_id}", tags=["runs"])
 def get_run(run_id: str) -> Any:
     """Run status (progress while in flight, full preview when previewed)."""
@@ -255,6 +272,25 @@ def confirm_run(
         with snap.lock:
             snap.state = RunState.EXECUTED
     return stores.get_batch(batch_id) or batch
+
+
+@router.post("/runs/{run_id}/resume", tags=["runs"])
+def resume_run(run_id: str) -> dict:
+    """Resume a checkpointed run from the planning phase — no re-scan, no
+    re-fingerprint (#9). 404 when no checkpoint exists."""
+    jobs: JobManager = _STATE["jobs"]
+    snap = jobs.resume(run_id)
+    if snap is None:
+        raise NotFound("no checkpoint for this run", details={"run_id": run_id})
+    return {"run_id": run_id, "state": "planning"}
+
+
+@router.delete("/runs/{run_id}/checkpoint", status_code=status.HTTP_204_NO_CONTENT, tags=["runs"])
+def discard_checkpoint(run_id: str) -> Response:
+    """Drop a stale checkpoint (user chose not to resume)."""
+    stores: SqliteStores = _STATE["stores"]
+    stores.delete_checkpoint(run_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/runs/{run_id}/keepers", tags=["runs"], response_model=RunPreview)

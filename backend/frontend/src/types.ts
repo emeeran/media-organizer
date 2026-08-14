@@ -6,6 +6,7 @@ export type OrganizationMode = "ByDate" | "ByLocation" | "ByExtension" | "InPlac
 export type RenameScheme = "None" | "Location" | "Custom" | "Date";
 export type DateGranularity = "year" | "month" | "day";
 export type RunMode = "Dedupe" | "Organize" | "Dedupe+Organize";
+export type Sensitivity = "Balanced-Strict" | "Balanced" | "Balanced-Loose";
 export type RunState =
   | "created" | "scanning" | "detecting" | "planning"
   | "previewed" | "confirming" | "executing" | "executed"
@@ -21,6 +22,7 @@ export interface RunConfig {
   rename_scheme?: RenameScheme;
   rename_custom_name?: string;
   run_mode?: RunMode;
+  sensitivity?: Sensitivity;
 }
 
 export interface Operation {
