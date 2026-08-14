@@ -320,6 +320,43 @@ button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 8
 .form-actions button { width: 100%; }
 .rail-hint { margin: 2px 2px 0; font-size: 11.5px; line-height: 1.45; }
 
+/* Run-mode segmented control (Duplicates sidebar) */
+.mode-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.mode-btn {
+  background: var(--panel-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  padding: 7px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+.mode-btn:hover:not(:disabled):not(.active) { color: var(--ink-2); }
+.mode-btn.active { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+
+/* Convert tool (Organize sidebar) */
+.convert-tool { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.convert-tool input {
+  width: 100%;
+  background: var(--panel-2);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.convert-actions { display: flex; gap: 8px; }
+.convert-preview details, .convert-summary details { margin-top: 4px; }
+.convert-preview summary, .convert-summary summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+.convert-preview ul, .convert-summary ul { list-style: none; padding: 4px 0 0; margin: 0; }
+.convert-preview li, .convert-summary li { font-size: 11.5px; padding: 2px 0; }
+.convert-summary p { margin: 0; font-size: 13px; color: var(--ink-2); }
+
 /* ============================================================
    Progress bar
    ============================================================ */

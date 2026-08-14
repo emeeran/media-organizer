@@ -155,6 +155,20 @@ class DateGranularity(StrEnum):
     DAY = "day"  # YYYY/YYYY-MM/YYYY-MM-DD/
 
 
+class RunMode(StrEnum):
+    """What a run does — the two tools runnable standalone or together.
+
+    DEDUPE: scan + quarantine duplicates (keepers untouched).
+    ORGANIZE: skip duplicate detection entirely; organize ALL files by the
+    configured folder mode + rename scheme.
+    BOTH: today's combined behavior (default).
+    """
+
+    DEDUPE = "Dedupe"
+    ORGANIZE = "Organize"
+    BOTH = "Dedupe+Organize"
+
+
 class RunState(StrEnum):
     CREATED = "created"
     SCANNING = "scanning"
@@ -242,6 +256,7 @@ class RunConfig(BaseModel):
     date_granularity: DateGranularity = DateGranularity.MONTH  # FR-18, A7
     rename_scheme: RenameScheme = RenameScheme.NONE  # items 9.4/9.5/9.6
     rename_custom_name: str | None = None  # base name when rename_scheme == CUSTOM (9.5)
+    run_mode: RunMode = RunMode.BOTH  # Dedupe | Organize | both (standalone tools)
     photo_formats: list[str] = Field(
         default_factory=lambda: list(_DEFAULT_PHOTO_FORMATS)
     )  # FR-3, A12

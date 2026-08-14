@@ -16,6 +16,7 @@ import type {
   RunConfig,
   RunPreview,
 } from "./types";
+import Convert from "./components/Convert";
 import DetectForm from "./components/DetectForm";
 import GroupGallery from "./components/GroupGallery";
 import HistoryView from "./components/HistoryView";
@@ -441,6 +442,7 @@ export default function App() {
           <>
             <OrganizeForm config={config} onPatch={patch} configLocked={configLocked} />
             {organizeActions}
+            <Convert defaultSource={config.source_trees[0] ?? ""} disabled={busy} />
           </>
         )}
       </aside>

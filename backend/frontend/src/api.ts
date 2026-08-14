@@ -118,3 +118,36 @@ export interface AppSettings {
 /** Read-only runtime settings (allowed_roots, etc.) for the Settings tab (#18). */
 export const getSettings = (): Promise<AppSettings> =>
   fetch(base + "/settings").then(asJson<AppSettings>);
+
+export interface ConvertPreview {
+  count: number;
+  paths: string[];
+}
+
+export interface ConvertRunResult {
+  source: string;
+  jpg?: string;
+  error?: string;
+}
+
+export interface ConvertRunSummary {
+  converted: number;
+  failed: number;
+  results: ConvertRunResult[];
+}
+
+/** List convertible PNGs under a folder (recursive; no side effects). */
+export const convertPreview = (sourceTree: string): Promise<ConvertPreview> =>
+  fetch(base + "/convert/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source_tree: sourceTree }),
+  }).then(asJson<ConvertPreview>);
+
+/** Convert PNGs to JPGs and DELETE the originals (destructive, not undoable). */
+export const convertRun = (paths: string[], quality = 90): Promise<ConvertRunSummary> =>
+  fetch(base + "/convert/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paths, quality }),
+  }).then(asJson<ConvertRunSummary>);

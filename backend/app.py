@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from api.convert import router as convert_router
 from api.health import router as health_router
 from api.history import router as history_router
 from api.media import router as media_router
@@ -37,6 +38,7 @@ def create_app() -> FastAPI:
     application.include_router(history_router)
     application.include_router(media_router)
     application.include_router(settings_router)
+    application.include_router(convert_router)
 
     @application.exception_handler(OrganizerError)
     async def _organizer_error_handler(_request: Request, exc: OrganizerError) -> JSONResponse:

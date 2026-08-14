@@ -26,6 +26,7 @@ from domain.model import (
     ProgressEvent,
     RetentionStrategy,
     RunConfig,
+    RunMode,
     RunPreview,
     RunState,
     RunSummary,
@@ -157,9 +158,14 @@ class JobManager:
             snap.emit(RunState.SCANNING, 0, None, "scanning source tree")
             items = self._scan(snap, config)
 
-            snap.state = RunState.DETECTING
-            snap.emit(RunState.DETECTING, 0, len(items), "fingerprinting")
-            items = self._fingerprint_all(snap, config, items)
+            if config.run_mode is RunMode.ORGANIZE:
+                # Organize-only: skip duplicate detection entirely — every file
+                # is retained and organized per folder mode + rename scheme.
+                pass
+            else:
+                snap.state = RunState.DETECTING
+                snap.emit(RunState.DETECTING, 0, len(items), "fingerprinting")
+                items = self._fingerprint_all(snap, config, items)
 
             snap.state = RunState.PLANNING
             snap.emit(RunState.PLANNING, 0, None, "planning disposition")
@@ -353,7 +359,10 @@ class JobManager:
         self, snap: RunSnapshot, config: RunConfig, items: list[_Item]
     ) -> tuple[list[DuplicateGroup], list[Operation], RunSummary, list[DuplicateGroupPreview]]:
         root = Path(config.destination_root or config.source_trees[0]).resolve()
-        groups = form_duplicate_groups(items, config, _new_id)
+        if config.run_mode is RunMode.ORGANIZE:
+            groups = []  # no detection — every file is retained and organized
+        else:
+            groups = form_duplicate_groups(items, config, _new_id)
         operations = plan_operations(items, groups, config, root, self.gateway, self.geocoder)
         validate_batch(operations, root, self.settings.allowed_roots, self.gateway)
 

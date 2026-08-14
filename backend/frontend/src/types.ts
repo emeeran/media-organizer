@@ -5,6 +5,7 @@ export type RetentionStrategy = "Original" | "MostRecent" | "Largest";
 export type OrganizationMode = "ByDate" | "ByLocation" | "ByExtension" | "InPlace";
 export type RenameScheme = "None" | "Location" | "Custom" | "Date";
 export type DateGranularity = "year" | "month" | "day";
+export type RunMode = "Dedupe" | "Organize" | "Dedupe+Organize";
 export type RunState =
   | "created" | "scanning" | "detecting" | "planning"
   | "previewed" | "confirming" | "executing" | "executed"
@@ -19,6 +20,7 @@ export interface RunConfig {
   include_raw?: boolean;
   rename_scheme?: RenameScheme;
   rename_custom_name?: string;
+  run_mode?: RunMode;
 }
 
 export interface Operation {
