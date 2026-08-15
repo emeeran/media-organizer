@@ -3575,6 +3575,7 @@ name = "mo-store"
 version = "0.5.0"
 dependencies = [
  "chrono",
+ "log",
  "mo-domain",
  "rusqlite",
  "serde",
