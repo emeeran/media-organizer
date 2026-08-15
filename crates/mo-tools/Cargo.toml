@@ -12,3 +12,6 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 czkawka_core = { workspace = true }
 crossbeam-channel = { workspace = true }
+chrono = { workspace = true }
+log = "0.4"
+image = { workspace = true }

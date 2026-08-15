@@ -108,8 +108,72 @@ async fn drive_run(
             Err(e) => return finalize_failed(&app, &snap, &e, &guard),
         };
 
-        // Organize-only: skip detection (every file retained + organized).
-        // (Dedupe mode detection arrives M4/M5 via mo-tools.)
+        // Detection stages (M4): exact dupes (Blake3+cache) + perceptual photos.
+        // Video similarity arrives with M5 (similario).
+        let mut groups: Vec<mo_domain::item::DuplicateGroup>;
+        if config.run_mode != mo_domain::model::RunMode::Organize {
+            *snap.state.lock().unwrap() = RunStateLite::Detecting;
+            snap.emit(
+                RunStateLite::Detecting,
+                0,
+                None,
+                "detecting exact duplicates",
+                &sink,
+            );
+            let tool_params = mo_tools::ToolParams {
+                included_directories: config.source_trees.clone(),
+                excluded_directories: if config.exclude_dupes_found {
+                    config
+                        .source_trees
+                        .iter()
+                        .map(|t| format!("{t}/{}", config.dupes_found_dir))
+                        .collect()
+                } else {
+                    vec![]
+                },
+                allowed_extensions: config.allowed_extensions(),
+                minimal_file_size: 1,
+                sensitivity: Some(config.sensitivity),
+                ..Default::default()
+            };
+            let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let exact =
+                match mo_tools::duplicates::scan_exact_duplicates(&tool_params, &stop_flag, None) {
+                    Ok(r) => r,
+                    Err(e) => return finalize_failed(&app, &snap, &e, &guard),
+                };
+            let exact_count = exact.groups.len();
+            let mut all_groups = exact.groups;
+            if exact_count == 0 {
+                snap.emit(
+                    RunStateLite::Detecting,
+                    0,
+                    None,
+                    "detecting similar photos",
+                    &sink,
+                );
+                let similar = match mo_tools::duplicates::scan_similar_images(
+                    &tool_params,
+                    config.sensitivity,
+                    &stop_flag,
+                    None,
+                ) {
+                    Ok(r) => r,
+                    Err(e) => return finalize_failed(&app, &snap, &e, &guard),
+                };
+                all_groups.extend(similar.groups);
+            }
+            all_groups.sort_by(|a, b| a.members[0].path.cmp(&b.members[0].path));
+            groups = all_groups;
+            // Enrich members with EXIF metadata for keeper election + UI.
+            for g in &mut groups {
+                for m in &mut g.members {
+                    let meta = deps.metadata.read(&m.path, m.media_kind);
+                    m.capture_date = meta.capture_date;
+                    m.size_bytes = meta.size_bytes;
+                }
+            }
+        }
 
         *snap.state.lock().unwrap() = RunStateLite::Planning;
         snap.emit(

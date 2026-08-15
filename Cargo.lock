@@ -3590,8 +3590,11 @@ dependencies = [
 name = "mo-tools"
 version = "0.5.0"
 dependencies = [
+ "chrono",
  "crossbeam-channel",
  "czkawka_core",
+ "image",
+ "log",
  "mo-domain",
  "serde",
  "serde_json",

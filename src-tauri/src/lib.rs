@@ -25,6 +25,8 @@ pub fn run() {
             let store = mo_store::Store::open(&settings.history_db_path).map_err(|e| {
                 Box::<dyn std::error::Error>::from(format!("store open failed: {e}"))
             })?;
+            let app_cache = app.path().app_cache_dir()?;
+            mo_tools::init_czkawka_paths(app_cache.clone(), app_cache);
             let thumbs = thumbnail::ThumbnailService::new(
                 settings.thumbnail_cache_dir.clone(),
                 settings.thumbnail_size,
