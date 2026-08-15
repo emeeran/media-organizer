@@ -25,3 +25,5 @@ mo-media = { workspace = true }
 mo-store = { workspace = true }
 mo-runner = { workspace = true }
 chrono = { workspace = true }
+uuid = { workspace = true }
+image = { workspace = true }

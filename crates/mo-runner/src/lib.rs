@@ -3,11 +3,14 @@
 //! Tauri-free: progress flows out through the [`EventSink`] trait; the app
 //! crate bridges it to `app_handle.emit(...)`. Phase vocabulary preserved:
 //! scanning | detecting | planning | executing | previewed (FR-39).
+pub mod fs_gateway;
+pub mod manager;
+pub mod pipeline;
 
-use mo_domain::model::ProgressEvent;
+pub use manager::{replan, validate_overrides, RunManager};
+pub use pipeline::{
+    build_summary, confirm_execute, group_preview, items_from_checkpoint, plan, save_checkpoint,
+    scan, EventSink, PipelineDeps, RunSnapshot, RunStateLite,
+};
 
-/// Where the pipeline sends progress/state events. Implemented by the Tauri
-/// shell (rate-limited emit) and by tests (collector).
-pub trait EventSink: Send + Sync {
-    fn progress(&self, event: ProgressEvent);
-}
+pub use fs_gateway::FsGateway;

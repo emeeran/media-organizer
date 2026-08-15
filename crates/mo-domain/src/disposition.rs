@@ -356,7 +356,7 @@ pub fn find_sidecars(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::MediaKind;
+    use crate::model::{MediaKind, OrganizerError};
     use std::sync::Mutex;
 
     struct NullGeocoder;

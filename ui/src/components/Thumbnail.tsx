@@ -1,24 +1,37 @@
-import { useState } from "react";
-import { thumbUrl } from "../api";
+import { useEffect, useState } from "react";
+import { thumbnailUrl } from "../api";
 
-interface Props {
-  path: string;
-  isVideo?: boolean;
-  size?: number;
-}
-
-/** An <img> thumbnail served by GET /media/thumb, with a graceful placeholder. */
-export default function Thumbnail({ path, isVideo, size = 256 }: Props) {
+/** Async thumbnail: IPC bytes → object URL (revoked on unmount). */
+export default function Thumb({ path, isVideo = false }: { path: string; isVideo?: boolean }) {
+  const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-
-  if (isVideo || failed) {
-    return (
-      <div className="thumb-placeholder" title={path}>
-        {isVideo ? "▶" : "✕"}
-      </div>
-    );
+  useEffect(() => {
+    let dead = false;
+    let created: string | null = null;
+    if (isVideo) {
+      // Video thumbnails arrive with M5 (ffmpeg-sidecar); placeholder for now.
+      setFailed(true);
+      return;
+    }
+    thumbnailUrl(path, 256)
+      .then((u) => {
+        if (dead) {
+          URL.revokeObjectURL(u);
+          return;
+        }
+        created = u;
+        setUrl(u);
+      })
+      .catch(() => setFailed(true));
+    return () => {
+      dead = true;
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [path, isVideo]);
+  if (!url) {
+    return failed ? (
+      <div className="thumb-placeholder" aria-label="no preview" />
+    ) : null;
   }
-  return (
-    <img src={thumbUrl(path, size)} alt="" loading="lazy" onError={() => setFailed(true)} />
-  );
+  return <img src={url} alt="" loading="lazy" />;
 }

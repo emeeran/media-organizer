@@ -136,7 +136,7 @@ export default function App() {
     const saved = localStorage.getItem(THEME_KEY);
     return saved === "light" || saved === "dark" ? saved : preferredTheme();
   });
-  const esRef = useRef<EventSource | null>(null);
+  const esRef = useRef<{ close: () => void } | null>(null);
   const runStartRef = useRef<number | null>(null);
   const activeRunId = useRef<string | null>(null);
   const [undoing, setUndoing] = useState(false);

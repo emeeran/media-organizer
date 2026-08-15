@@ -843,3 +843,19 @@ impl mo_domain::gateway::HistoryStore for SharedStore {
             .unwrap_or(0) as usize
     }
 }
+
+impl mo_domain::undo::UndoStore for Store {
+    fn latest_executed_batch_id(&self) -> Option<String> {
+        Store::latest_executed_batch_id(self).ok().flatten()
+    }
+    fn get_batch(&self, batch_id: &str) -> Option<BatchRecord> {
+        Store::get_batch(self, batch_id).ok().flatten()
+    }
+    fn mark_undone(
+        &self,
+        batch_id: &str,
+        at: &str,
+    ) -> Result<(), mo_domain::model::OrganizerError> {
+        Store::mark_undone(self, batch_id, at)
+    }
+}

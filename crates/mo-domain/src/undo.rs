@@ -4,6 +4,27 @@
 use crate::gateway::{Clock, FilesystemGateway, HistoryStore};
 use crate::model::{BatchRecord, OperationKind, OrganizerError};
 
+/// The history surface undo needs. Unlike [`HistoryStore`] this carries no
+/// Sync bound: the app calls it while holding its store lock, where the
+/// rusqlite connection is only reachable single-threaded.
+pub trait UndoStore {
+    fn latest_executed_batch_id(&self) -> Option<String>;
+    fn get_batch(&self, batch_id: &str) -> Option<BatchRecord>;
+    fn mark_undone(&self, batch_id: &str, at: &str) -> Result<(), OrganizerError>;
+}
+
+impl<T: HistoryStore> UndoStore for T {
+    fn latest_executed_batch_id(&self) -> Option<String> {
+        HistoryStore::latest_executed_batch_id(self)
+    }
+    fn get_batch(&self, batch_id: &str) -> Option<BatchRecord> {
+        HistoryStore::get(self, batch_id)
+    }
+    fn mark_undone(&self, batch_id: &str, at: &str) -> Result<(), OrganizerError> {
+        HistoryStore::mark_undone(self, batch_id, at)
+    }
+}
+
 /// Invert a batch under LIFO discipline (FR-33/34/35, NFR-3).
 ///
 /// `require_latest=true` enforces that `batch_id` is the most-recent
@@ -11,7 +32,7 @@ use crate::model::{BatchRecord, OperationKind, OrganizerError};
 /// resolves the latest internally (FR-33).
 pub fn undo_batch(
     batch_id: &str,
-    stores: &dyn HistoryStore,
+    stores: &dyn UndoStore,
     gateway: &dyn FilesystemGateway,
     clock: &dyn Clock,
     require_latest: bool,
@@ -32,7 +53,7 @@ pub fn undo_batch(
         latest
     };
 
-    let Some(batch) = stores.get(&target_id) else {
+    let Some(batch) = stores.get_batch(&target_id) else {
         return Err(OrganizerError::LifoViolation {
             message: "batch not found".into(),
         });
@@ -82,7 +103,7 @@ pub fn undo_batch(
     let at = clock.now_utc_iso();
     stores.mark_undone(&target_id, &at)?;
     stores
-        .get(&target_id)
+        .get_batch(&target_id)
         .ok_or_else(|| OrganizerError::NotFound {
             message: format!("batch {target_id} vanished after undo"),
         })

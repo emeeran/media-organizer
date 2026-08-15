@@ -107,7 +107,7 @@ impl OrganizerError {
 }
 
 /// Wire form of [`OrganizerError`] returned to the frontend.
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct ApiError {
     pub code: String,
     pub message: String,

@@ -187,9 +187,9 @@ export default function Settings({ theme, onTheme, config, onApplyConfig }: Prop
             disabled={busy}
             onClick={() =>
               act(async () => {
-                const r = await runMaintenance("vacuum");
+                const r = await runMaintenance();
                 setMaintMsg(
-                  `Vacuum: ${fmtBytes(r.bytes_before)} → ${fmtBytes(r.bytes_after)}`
+                  `Vacuum: ${fmtBytes(r.db_size_bytes)} → ${fmtBytes(r.db_size_bytes)}`
                 );
               })
             }
@@ -202,9 +202,9 @@ export default function Settings({ theme, onTheme, config, onApplyConfig }: Prop
             disabled={busy}
             onClick={() =>
               act(async () => {
-                const r = await runMaintenance("prune", 25);
+                const r = await runMaintenance(25);
                 setMaintMsg(
-                  `Pruned ${r.pruned ?? 0} batches · ${fmtBytes(r.bytes_before)} → ${fmtBytes(r.bytes_after)}`
+                  `Pruned ${r.pruned ?? 0} batches · ${fmtBytes(r.db_size_bytes)} → ${fmtBytes(r.db_size_bytes)}`
                 );
               })
             }

@@ -1,23 +1,11 @@
 // Media Organizer desktop app — native Rust backend (no sidecar).
 // All logic runs in-process via #[tauri::command] + events (ADR-11).
-use serde::Serialize;
+mod commands;
+mod settings;
+mod thumbnail;
 
-#[derive(Serialize)]
-pub struct HealthInfo {
-    status: &'static str,
-    version: &'static str,
-    engine: &'static str,
-}
-
-/// Replaces `GET /health` — frontend liveness/version probe.
-#[tauri::command]
-fn app_health() -> HealthInfo {
-    HealthInfo {
-        status: "ok",
-        version: env!("CARGO_PKG_VERSION"),
-        engine: "rust-native",
-    }
-}
+use std::sync::Arc;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -30,9 +18,57 @@ pub fn run() {
                         .build(),
                 )?;
             }
+            let app_data = app.path().app_data_dir()?;
+            let settings = settings::AppSettings::load(&app_data);
+            // First-run migration of the legacy Python-era DB (FR-53).
+            mo_store::migrate::migrate_legacy(&settings.history_db_path);
+            let store = mo_store::Store::open(&settings.history_db_path).map_err(|e| {
+                Box::<dyn std::error::Error>::from(format!("store open failed: {e}"))
+            })?;
+            let thumbs = thumbnail::ThumbnailService::new(
+                settings.thumbnail_cache_dir.clone(),
+                settings.thumbnail_size,
+            );
+            let inner = Arc::new(commands::AppStateInner {
+                settings,
+                thumbnails: thumbs,
+                store: std::sync::Mutex::new(store),
+                gateway: mo_runner::FsGateway::new(),
+                geocoder: mo_media::GeocodeAdapter::default(),
+                metadata: mo_media::ExifMetadataReader,
+                clock: commands::ClockImpl,
+                runs: mo_runner::RunManager::new(),
+            });
+            app.manage(inner);
+            // Wire the runner's spawn hook to the Tauri async runtime (M3).
+            mo_runner::manager::set_spawn_hook(|fut| {
+                tauri::async_runtime::spawn(fut);
+            });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app_health])
+        .invoke_handler(tauri::generate_handler![
+            commands::app_health,
+            commands::get_settings,
+            commands::create_run,
+            commands::get_run,
+            commands::cancel_run,
+            commands::confirm_run,
+            commands::override_keepers,
+            commands::discard_run,
+            commands::list_resumable,
+            commands::discard_checkpoint,
+            commands::run_report,
+            commands::resume_run,
+            commands::undo_last,
+            commands::undo_batch,
+            commands::list_history,
+            commands::get_history_entry,
+            commands::list_presets,
+            commands::save_preset,
+            commands::delete_preset,
+            commands::run_maintenance,
+            commands::get_thumbnail,
+        ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app_handle, _event| {});
