@@ -30,7 +30,7 @@ impl EventSink for TauriSink {
     }
 }
 
-fn api_err(e: &OrganizerError) -> serde_json::Value {
+pub(crate) fn api_err(e: &OrganizerError) -> serde_json::Value {
     serde_json::to_value(ApiError::from(e)).unwrap_or_default()
 }
 
@@ -287,6 +287,7 @@ pub struct AppStateInner {
     pub metadata: mo_media::ExifMetadataReader,
     pub clock: ClockImpl,
     pub runs: RunManager,
+    pub tools: crate::tool_sessions::ToolRegistry,
 }
 
 impl AppStateInner {

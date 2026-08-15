@@ -28,9 +28,25 @@ import OrganizeForm from "./components/OrganizeForm";
 import Settings from "./components/Settings";
 import Tools from "./components/Tools";
 import { exportReport, REPORT_FORMATS, type ReportFormat } from "./report";
+import ToolSidebar, { type ToolKey } from "./components/layout/ToolSidebar";
+import ProgressHeader from "./components/layout/ProgressHeader";
+import EntryBar, { type SelectionRule } from "./components/layout/EntryBar";
+import PathConfigPanel, { type PathConfig as PathConfigT, EMPTY_PATH_CONFIG } from "./components/paths/PathConfigPanel";
+import FlatResults from "./components/results/FlatResults";
+import GroupedResults from "./components/results/GroupedResults";
+import { SessionProvider, useSession } from "./state/SessionContext";
+import {
+  toolScan,
+  toolStop,
+  toolResults,
+  toolSelectionApply,
+  toolToggleSelect,
+  toolActQuarantine,
+  onToolState,
+} from "./api";
 
 type Phase = "idle" | "running" | "previewed" | "executing" | "executed" | "failed";
-type View = "duplicates" | "organize" | "settings";
+type View = ToolKey;
 type SortKey = "smart" | "dupes" | "size" | "date" | "path";
 type Theme = "light" | "dark";
 
@@ -121,7 +137,7 @@ function progressParts(
   return { head, sub: "" };
 }
 
-export default function App() {
+function AppInner() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [runId, setRunId] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProgressPayload | null>(null);
@@ -147,6 +163,109 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
+
+  // ---- Standalone tool sessions (czkawka-style) ---- //
+  const session = useSession();
+  const [pathConfig, setPathConfig] = useState<PathConfigT>(EMPTY_PATH_CONFIG);
+  const isStandaloneTool = !["duplicates", "organize", "settings", "history"].includes(view);
+  const toolId: import("./api").ToolId = view as import("./api").ToolId;
+  const referencePaths = useMemo(
+    () => new Set<string>([]),
+    []
+  );
+
+  useEffect(() => {
+    let un: import("@tauri-apps/api/event").UnlistenFn | null = null;
+    let dead = false;
+    onToolState((e) => {
+      if (!session.ticket || e.ticket !== session.ticket) return;
+      if (e.state === "done") {
+        void loadResults(e.ticket);
+      } else if (e.state === "stopped" || e.state === "failed") {
+        session.setSession({ running: false });
+      }
+    }).then((u) => {
+      if (dead) u();
+      else un = u;
+    });
+    return () => {
+      dead = true;
+      un?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.ticket]);
+
+  const loadResults = async (ticket: string) => {
+    try {
+      const page = await toolResults(ticket, 0, 500);
+      session.setSession({
+        running: false,
+        groups: page.groups,
+        flats: page.flats,
+        totalGroups: page.total_groups,
+        totalFlats: page.total_flats,
+      });
+    } catch {
+      session.setSession({ running: false });
+    }
+  };
+
+  const startToolScan = async () => {
+    if (pathConfig.included.length === 0) return;
+    session.reset();
+    session.setSession({ running: true });
+    try {
+      const r = await toolScan(toolId, {
+        included_directories: pathConfig.included,
+        excluded_directories: pathConfig.excluded,
+        reference_directories: pathConfig.reference,
+        minimal_file_size: pathConfig.minimalFileSize,
+      });
+      session.setSession({ ticket: r.ticket, running: true });
+    } catch (e) {
+      setError((e as ApiError).message);
+      session.setSession({ running: false });
+    }
+  };
+
+  const applyRule = async (rule: SelectionRule) => {
+    if (!session.ticket) return;
+    try {
+      await toolSelectionApply(session.ticket, rule);
+      // Re-sync local selection from the page (selection lives server-side).
+      const page = await toolResults(session.ticket, 0, 500);
+      session.setSession({ groups: page.groups, flats: page.flats });
+    } catch (e) {
+      setError((e as ApiError).message);
+    }
+  };
+
+  const exportToolResults = async () => {
+    const rows = [
+      ...session.groups.flatMap((g) =>
+        g.members.map((m) => ({ path: m.path, group: g.group_id, size: m.size_bytes })),
+      ),
+      ...session.flats.map((f) => ({ path: f.path, group: "", size: f.size_bytes })),
+    ];
+    const csv = "path,group,size\n" + rows.map((r) => `"${r.path}","${r.group}",${r.size}`).join("\n");
+    const blob = new Blob([csv], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${toolId}-results.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const quarantineSelection = async () => {
+    if (!session.ticket) return;
+    try {
+      await toolActQuarantine(session.ticket);
+      await loadResults(session.ticket);
+    } catch (e) {
+      setError((e as ApiError).message);
+    }
+  };
 
   const patch = (p: Partial<RunConfig>) => setConfig((c) => ({ ...c, ...p }));
   // No replan-on-config endpoint exists, so lock config while a run is active.
@@ -407,61 +526,59 @@ export default function App() {
 
   return (
     <div className="app">
-      <aside className="sidebar">
-        <div className="rail-head">
-          <div className="brand">
-            <img src="/media_org_logo.png" alt="Media Organizer" />
-            <div className="titles">
-              <h1>Media Organizer</h1>
-              <p className="version">Version 0.5.0</p>
-            </div>
-          </div>
-        </div>
-
-        <nav className="tabs">
+      <ToolSidebar active={view} onSelect={setView} />
+      {isStandaloneTool && session && (
+        <aside className="sidebar tool-config-panel">
+          <PathConfigPanel config={pathConfig} onChange={setPathConfig} />
           <button
-            className={"tab" + (view === "duplicates" ? " active" : "")}
-            onClick={() => setView("duplicates")}
+            className={"primary" + (session.running ? " disabled" : "")}
+            disabled={session.running}
+            onClick={() => void startToolScan()}
           >
-            Duplicates
+            {session.running ? "Scanning…" : "Search"}
           </button>
-          <button
-            className={"tab" + (view === "organize" ? " active" : "")}
-            onClick={() => setView("organize")}
-          >
-            Organize
-          </button>
-          <button
-            className={"tab" + (view === "settings" ? " active" : "")}
-            onClick={() => setView("settings")}
-          >
-            Settings
-          </button>
-        </nav>
-
-        {view === "duplicates" && (
-          <>
-            <DetectForm
-              config={config}
-              onPatch={patch}
-              onScan={handleRun}
-              busy={busy}
-              configLocked={configLocked}
-            />
-            {duplicatesActions}
-          </>
-        )}
-        {view === "organize" && (
-          <>
-            <OrganizeForm config={config} onPatch={patch} configLocked={configLocked} />
-            {organizeActions}
-            <Convert defaultSource={config.source_trees[0] ?? ""} disabled={busy} />
-            <Tools defaultRoot={config.source_trees[0] ?? ""} disabled={busy} />
-          </>
-        )}
-      </aside>
+          {session.ticket && !session.running && (
+            <button className="ghost" onClick={() => void loadResults(session.ticket!)}>
+              Refresh results
+            </button>
+          )}
+        </aside>
+      )}
+      {!isStandaloneTool && (view === "duplicates" || view === "organize") && (
+        <aside className="sidebar">
+          {view === "duplicates" && (
+            <>
+              <DetectForm
+                config={config}
+                onPatch={patch}
+                onScan={handleRun}
+                busy={busy}
+                configLocked={configLocked}
+              />
+              {duplicatesActions}
+            </>
+          )}
+          {view === "organize" && (
+            <>
+              <OrganizeForm config={config} onPatch={patch} configLocked={configLocked} />
+              {organizeActions}
+              <Convert defaultSource={config.source_trees[0] ?? ""} disabled={busy} />
+              <Tools defaultRoot={config.source_trees[0] ?? ""} disabled={busy} />
+            </>
+          )}
+        </aside>
+      )}
 
       <main className="content">
+        <ProgressHeader
+          progress={progress}
+          startedAt={runStartRef.current}
+          onStop={() => {
+            if (session?.ticket) void toolStop(session.ticket);
+            else void handleCancel();
+          }}
+          running={busy || (session?.running ?? false)}
+        />
         {resumable !== null && resumable.length > 0 && (
           <div className="resume-banner">
             <span>
@@ -505,6 +622,63 @@ export default function App() {
             config={config}
             onApplyConfig={patch}
           />
+        ) : view === "history" ? (
+          <section className="results">
+            <div className="results-head">
+              <h2>History & Undo</h2>
+            </div>
+            <HistoryView />
+          </section>
+        ) : isStandaloneTool ? (
+          <section className="results tool-results-view">
+            {session.running && <div className="status">Scanning…</div>}
+            {session.totalGroups > 0 && (
+              <>
+                <GroupedResults
+                  groups={session.groups}
+                  selection={session.selection}
+                  onToggle={(p) => {
+                    session.toggle(p);
+                    if (session.ticket) void toolToggleSelect(session.ticket, p);
+                  }}
+                  referencePaths={referencePaths}
+                />
+                <EntryBar
+                  selectedCount={session.selection.size}
+                  total={session.totalGroups}
+                  onRule={(rule) => void applyRule(rule)}
+                  onExport={() => void exportToolResults()}
+                  onAct={() => void quarantineSelection()}
+                  busy={false}
+                />
+              </>
+            )}
+            {session.totalFlats > 0 && (
+              <>
+                <FlatResults
+                  items={session.flats}
+                  selection={session.selection}
+                  onToggle={(p) => {
+                    session.toggle(p);
+                    if (session.ticket) void toolToggleSelect(session.ticket, p);
+                  }}
+                />
+                <EntryBar
+                  selectedCount={session.selection.size}
+                  total={session.totalFlats}
+                  onRule={(rule) => void applyRule(rule)}
+                  onExport={() => void exportToolResults()}
+                  onAct={() => void quarantineSelection()}
+                  actLabel="Quarantine selected"
+                  busy={false}
+                />
+              </>
+            )}
+            {!session.running &&
+              session.totalGroups === 0 &&
+              session.totalFlats === 0 &&
+              session.ticket && <div className="status">No results.</div>}
+          </section>
         ) : view === "organize" ? (
           <>
             {!backendReady && <div className="status">Starting backend…</div>}
@@ -697,5 +871,13 @@ export default function App() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <SessionProvider>
+      <AppInner />
+    </SessionProvider>
   );
 }

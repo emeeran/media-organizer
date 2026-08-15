@@ -3,6 +3,7 @@
 mod commands;
 mod settings;
 mod thumbnail;
+mod tool_sessions;
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -40,6 +41,7 @@ pub fn run() {
                 metadata: mo_media::ExifMetadataReader,
                 clock: commands::ClockImpl,
                 runs: mo_runner::RunManager::new(),
+                tools: tool_sessions::ToolRegistry::new(),
             });
             app.manage(inner);
             // Wire the runner's spawn hook to the Tauri async runtime (M3).
@@ -72,6 +74,13 @@ pub fn run() {
             commands::get_thumbnail,
             commands::health_check,
             commands::empty_dirs_preview,
+            tool_sessions::tool_scan,
+            tool_sessions::tool_stop,
+            tool_sessions::tool_results,
+            tool_sessions::tool_selection_apply,
+            tool_sessions::tool_toggle_select,
+            tool_sessions::tool_act_quarantine,
+            tool_sessions::tool_discard,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

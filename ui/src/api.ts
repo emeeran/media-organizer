@@ -204,3 +204,78 @@ export const resumeRun = (runId: string): Promise<{ run_id: string; state: strin
 
 export const discardCheckpoint = (runId: string): Promise<void> =>
   call<void>("discard_checkpoint", { runId }).then(() => undefined);
+
+// ---- Tool sessions (FR-47/48) ------------------------------------------- //
+
+export interface ToolResultsPage {
+  total_groups: number;
+  total_flats: number;
+  groups: import("./types").DuplicateGroupPreview[];
+  flats: { path: string; size_bytes: number; modified_date: number }[];
+}
+
+export type ToolId =
+  | "duplicates"
+  | "similar-images"
+  | "similar-videos"
+  | "same-music"
+  | "empty-folders"
+  | "empty-files"
+  | "temporary-files"
+  | "invalid-symlinks"
+  | "broken-files"
+  | "bad-extensions"
+  | "bad-names"
+  | "big-files";
+
+export interface SessionParams {
+  included_directories: string[];
+  excluded_directories?: string[];
+  reference_directories?: string[];
+  minimal_file_size?: number;
+  big_files_n?: number;
+  sensitivity?: import("./types").RunConfig["sensitivity"];
+}
+
+export type SelectionRule =
+  | "all"
+  | "none"
+  | "all-but-newest"
+  | "all-but-oldest"
+  | "all-but-largest"
+  | "all-but-smallest"
+  | "one-per-group";
+
+export const toolScan = (
+  tool: ToolId,
+  params: SessionParams,
+): Promise<{ ticket: string }> => call<{ ticket: string }>("tool_scan", { tool, params });
+
+export const toolStop = (ticket: string): Promise<boolean> =>
+  call<boolean>("tool_stop", { ticket });
+
+export const toolResults = (
+  ticket: string,
+  offset = 0,
+  limit = 500,
+): Promise<ToolResultsPage> =>
+  call<ToolResultsPage>("tool_results", { ticket, offset, limit });
+
+export const toolSelectionApply = (
+  ticket: string,
+  rule: SelectionRule,
+): Promise<number> => call<number>("tool_selection_apply", { ticket, rule });
+
+export const toolToggleSelect = (ticket: string, path: string): Promise<number> =>
+  call<number>("tool_toggle_select", { ticket, path });
+
+export const toolActQuarantine = (ticket: string): Promise<BatchRecord> =>
+  call<BatchRecord>("tool_act_quarantine", { ticket });
+
+export const toolDiscard = (ticket: string): Promise<void> =>
+  call<void>("tool_discard", { ticket }).then(() => undefined);
+
+/** Subscribe to tool session state transitions. */
+export const onToolState = (
+  onEvent: (payload: { ticket: string; state: string; groups?: number; flats?: number }) => void,
+): Promise<UnlistenFn> => listen<{ ticket: string; state: string }>("tool://state", (e) => onEvent(e.payload));

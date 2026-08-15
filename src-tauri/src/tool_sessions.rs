@@ -1,0 +1,575 @@
+//! Tool sessions (FR-47/48): standalone czkawka-tool scans with paginated
+//! results, rule-based selection, and undoable actions (ADR-16 golden rule —
+//! every mutation is an Operation batch through the same pipeline).
+
+use crate::commands::{api_err, AppStateInner};
+use mo_domain::gateway::{Clock, MetadataReader};
+use mo_domain::item::{DuplicateGroup, Item};
+use mo_domain::model::*;
+use mo_domain::selection::elect_keeper;
+use mo_tools::ToolParams;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, State};
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionState {
+    Running,
+    Done,
+    Stopped,
+    Failed,
+}
+
+/// One live tool session. Results are written once by the scan thread;
+/// selection mutates through its own lock.
+pub struct ToolSession {
+    pub ticket: String,
+    #[allow(dead_code)] // surfaced in future tool-specific actions (M7)
+    pub tool: ToolId,
+    pub groups: Mutex<Vec<DuplicateGroup>>,
+    pub flats: Mutex<Vec<mo_tools::FlatEntry>>,
+    pub selection: Mutex<HashSet<String>>,
+    pub stop: Arc<AtomicBool>,
+    pub state: Mutex<SessionState>,
+}
+
+pub struct ToolRegistry {
+    sessions: Mutex<HashMap<String, Arc<ToolSession>>>,
+}
+
+impl Default for ToolRegistry {
+    fn default() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl ToolRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn get(&self, ticket: &str) -> Option<Arc<ToolSession>> {
+        self.sessions.lock().unwrap().get(ticket).cloned()
+    }
+    pub fn insert(&self, session: Arc<ToolSession>) {
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(session.ticket.clone(), session);
+    }
+    pub fn remove(&self, ticket: &str) {
+        self.sessions.lock().unwrap().remove(ticket);
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolId {
+    Duplicates,
+    SimilarImages,
+    SimilarVideos,
+    SameMusic,
+    EmptyFolders,
+    EmptyFiles,
+    TemporaryFiles,
+    InvalidSymlinks,
+    BrokenFiles,
+    BadExtensions,
+    BadNames,
+    BigFiles,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct SessionParams {
+    pub included_directories: Vec<String>,
+    #[serde(default)]
+    pub excluded_directories: Vec<String>,
+    #[serde(default)]
+    pub reference_directories: Vec<String>,
+    #[serde(default)]
+    pub minimal_file_size: u64,
+    #[serde(default)]
+    pub big_files_n: Option<u64>,
+    #[serde(default)]
+    pub sensitivity: Option<Sensitivity>,
+}
+
+fn to_tool_params(p: &SessionParams) -> ToolParams {
+    ToolParams {
+        included_directories: p.included_directories.clone(),
+        excluded_directories: p.excluded_directories.clone(),
+        reference_directories: p.reference_directories.clone(),
+        allowed_extensions: vec![],
+        minimal_file_size: p.minimal_file_size,
+        big_files_n: p.big_files_n,
+        sensitivity: p.sensitivity,
+    }
+}
+
+#[tauri::command]
+pub fn tool_scan(
+    app: AppHandle,
+    state: State<'_, Arc<AppStateInner>>,
+    tool: ToolId,
+    params: SessionParams,
+) -> Result<serde_json::Value, serde_json::Value> {
+    if params.included_directories.is_empty() {
+        return Err(api_err(&OrganizerError::InvalidSourceTree {
+            message: "at least one included directory is required".into(),
+        }));
+    }
+    let ticket = uuid::Uuid::new_v4().to_string();
+    let stop = Arc::new(AtomicBool::new(false));
+    let session = Arc::new(ToolSession {
+        ticket: ticket.clone(),
+        tool,
+        groups: Mutex::new(vec![]),
+        flats: Mutex::new(vec![]),
+        selection: Mutex::new(HashSet::new()),
+        stop: stop.clone(),
+        state: Mutex::new(SessionState::Running),
+    });
+    state.tools.insert(session.clone());
+    let _ = app.emit(
+        "tool://state",
+        serde_json::json!({"ticket": ticket, "state": "running"}),
+    );
+
+    // Scans run on a blocking thread (czkawka blocks on rayon, ADR-11).
+    let inner: Arc<AppStateInner> = state.inner().clone();
+    let tool_params = to_tool_params(&params);
+    let ticket_task = ticket.clone();
+    std::thread::spawn(move || {
+        let result = run_tool(&inner, tool, &tool_params, &stop);
+        let mut s = session.state.lock().unwrap();
+        match result {
+            Ok((groups, flats)) => {
+                *session.groups.lock().unwrap() = groups;
+                *session.flats.lock().unwrap() = flats;
+                *s = SessionState::Done;
+                let _ = app.emit(
+                    "tool://state",
+                    serde_json::json!({
+                        "ticket": ticket_task,
+                        "state": "done",
+                        "groups": session.groups.lock().unwrap().len(),
+                        "flats": session.flats.lock().unwrap().len(),
+                    }),
+                );
+            }
+            Err(e) => {
+                if e.code() == "validation_failed" && e.to_string().contains("cancelled") {
+                    *s = SessionState::Stopped;
+                    let _ = app.emit(
+                        "tool://state",
+                        serde_json::json!({"ticket": ticket_task, "state": "stopped"}),
+                    );
+                } else {
+                    *s = SessionState::Failed;
+                    let _ = app.emit(
+                        "tool://state",
+                        serde_json::json!({
+                            "ticket": ticket_task,
+                            "state": "failed",
+                            "error": e.to_string(),
+                        }),
+                    );
+                }
+            }
+        }
+    });
+    Ok(serde_json::json!({ "ticket": ticket }))
+}
+
+fn run_tool(
+    inner: &Arc<AppStateInner>,
+    tool: ToolId,
+    params: &ToolParams,
+    stop: &Arc<AtomicBool>,
+) -> Result<(Vec<DuplicateGroup>, Vec<mo_tools::FlatEntry>), OrganizerError> {
+    use ToolId::*;
+    let (mut groups, flats) = match tool {
+        Duplicates => {
+            let exact = mo_tools::duplicates::scan_exact_duplicates(params, stop, None)?;
+            let similar = mo_tools::duplicates::scan_similar_images(
+                params,
+                params.sensitivity.unwrap_or(Sensitivity::Balanced),
+                stop,
+                None,
+            )?;
+            let mut g = exact.groups;
+            g.extend(similar.groups);
+            (g, vec![])
+        }
+        SimilarImages => (
+            mo_tools::duplicates::scan_similar_images(
+                params,
+                params.sensitivity.unwrap_or(Sensitivity::Balanced),
+                stop,
+                None,
+            )?
+            .groups,
+            vec![],
+        ),
+        SimilarVideos => (
+            mo_tools::files_scans::scan_similar_videos(params, stop, None)?.groups,
+            vec![],
+        ),
+        SameMusic => {
+            return Err(OrganizerError::UnsupportedFormat {
+                message: "same-music arrives with the M7 tools batch".into(),
+            })
+        }
+        EmptyFolders => (vec![], mo_tools::scan_empty_folders(params, stop, None)?),
+        EmptyFiles => (vec![], mo_tools::scan_empty_files(params, stop, None)?),
+        TemporaryFiles => (vec![], mo_tools::scan_temporary_files(params, stop, None)?),
+        InvalidSymlinks => (vec![], mo_tools::scan_invalid_symlinks(params, stop, None)?),
+        BrokenFiles => (vec![], mo_tools::scan_broken_files(params, stop, None)?),
+        BadExtensions | BadNames => (vec![], mo_tools::scan_bad_extensions(params, stop, None)?),
+        BigFiles => (vec![], mo_tools::scan_big_files(params, stop, None)?),
+    };
+    // EXIF-enrich grouped members (keeper election uses capture dates).
+    for g in &mut groups {
+        for m in &mut g.members {
+            let meta = inner.metadata.read(&m.path, m.media_kind);
+            m.capture_date = meta.capture_date;
+        }
+    }
+    Ok((groups, flats))
+}
+
+#[tauri::command]
+pub fn tool_stop(state: State<'_, Arc<AppStateInner>>, ticket: String) -> bool {
+    match state.tools.get(&ticket) {
+        Some(s) => {
+            s.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            true
+        }
+        None => false,
+    }
+}
+
+#[derive(Serialize)]
+pub struct ToolResultsPage {
+    pub total_groups: usize,
+    pub total_flats: usize,
+    pub groups: Vec<DuplicateGroupPreview>,
+    pub flats: Vec<mo_tools::FlatEntry>,
+}
+
+#[tauri::command]
+pub fn tool_results(
+    state: State<'_, Arc<AppStateInner>>,
+    ticket: String,
+    offset: usize,
+    limit: usize,
+) -> Result<ToolResultsPage, serde_json::Value> {
+    let s = state.tools.get(&ticket).ok_or_else(|| {
+        api_err(&OrganizerError::NotFound {
+            message: format!("unknown session {ticket}"),
+        })
+    })?;
+    let (total_groups, group_previews): (usize, Vec<DuplicateGroupPreview>) = {
+        let guard = s.groups.lock().unwrap();
+        let n = guard.len();
+        let previews = guard.iter().map(group_preview_of).collect();
+        (n, previews)
+    };
+    let (total_flats, flats): (usize, Vec<mo_tools::FlatEntry>) = {
+        let guard = s.flats.lock().unwrap();
+        let n = guard.len();
+        let page: Vec<mo_tools::FlatEntry> =
+            guard.iter().skip(offset).take(limit).cloned().collect();
+        (n, page)
+    };
+    let groups: Vec<DuplicateGroupPreview> = group_previews
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .cloned()
+        .collect();
+    Ok(ToolResultsPage {
+        total_groups,
+        total_flats,
+        groups,
+        flats,
+    })
+}
+
+fn group_preview_of(g: &DuplicateGroup) -> DuplicateGroupPreview {
+    let keeper = elect_keeper(g, RetentionStrategy::Original, None);
+    DuplicateGroupPreview {
+        group_id: g.group_id.clone(),
+        fingerprint: g.signature.clone(),
+        member_paths: g.members.iter().map(|m| m.path.clone()).collect(),
+        keeper_path: keeper.path.clone(),
+        dupes: g
+            .members
+            .iter()
+            .filter(|m| m.path != keeper.path)
+            .map(|m| m.path.clone())
+            .collect(),
+        members: g
+            .members
+            .iter()
+            .map(|m| GroupMember {
+                path: m.path.clone(),
+                media_kind: m.media_kind,
+                size_bytes: m.size_bytes,
+                capture_date: m.capture_date.clone(),
+            })
+            .collect(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SelectionRule {
+    All,
+    None,
+    AllButNewest,
+    AllButOldest,
+    AllButLargest,
+    AllButSmallest,
+    OnePerGroup,
+}
+
+#[tauri::command]
+pub fn tool_selection_apply(
+    state: State<'_, Arc<AppStateInner>>,
+    ticket: String,
+    rule: SelectionRule,
+) -> Result<usize, serde_json::Value> {
+    let s = state.tools.get(&ticket).ok_or_else(|| {
+        api_err(&OrganizerError::NotFound {
+            message: format!("unknown session {ticket}"),
+        })
+    })?;
+    let groups = s.groups.lock().unwrap().clone();
+    let flats = s.flats.lock().unwrap().clone();
+    let mut sel: HashSet<String> = HashSet::new();
+    let by_date = |m: &Item| {
+        m.capture_date
+            .clone()
+            .or_else(|| m.mtime.clone())
+            .unwrap_or_default()
+    };
+    match rule {
+        SelectionRule::All => {
+            sel.extend(
+                groups
+                    .iter()
+                    .flat_map(|g| g.members.iter().map(|m| m.path.clone())),
+            );
+            sel.extend(flats.iter().map(|f| f.path.clone()));
+        }
+        SelectionRule::None => {}
+        SelectionRule::AllButNewest | SelectionRule::AllButOldest => {
+            for g in &groups {
+                let mut sorted: Vec<_> = g.members.clone();
+                sorted.sort_by_key(by_date);
+                let keep = if matches!(rule, SelectionRule::AllButNewest) {
+                    sorted.last()
+                } else {
+                    sorted.first()
+                };
+                for m in &g.members {
+                    if Some(&m.path) != keep.map(|k| &k.path) {
+                        sel.insert(m.path.clone());
+                    }
+                }
+            }
+            sel.extend(flats.iter().map(|f| f.path.clone()));
+        }
+        SelectionRule::AllButLargest | SelectionRule::AllButSmallest => {
+            for g in &groups {
+                let mut sorted: Vec<_> = g.members.clone();
+                sorted.sort_by_key(|m| m.size_bytes);
+                let keep = if matches!(rule, SelectionRule::AllButLargest) {
+                    sorted.last()
+                } else {
+                    sorted.first()
+                };
+                for m in &g.members {
+                    if Some(&m.path) != keep.map(|k| &k.path) {
+                        sel.insert(m.path.clone());
+                    }
+                }
+            }
+            sel.extend(flats.iter().map(|f| f.path.clone()));
+        }
+        SelectionRule::OnePerGroup => {
+            for g in &groups {
+                let keeper = elect_keeper(g, RetentionStrategy::Original, None);
+                sel.insert(keeper.path.clone());
+            }
+            if !flats.is_empty() {
+                sel.insert(flats[0].path.clone());
+            }
+        }
+    }
+    let n = sel.len();
+    *s.selection.lock().unwrap() = sel;
+    Ok(n)
+}
+
+#[tauri::command]
+pub fn tool_toggle_select(
+    state: State<'_, Arc<AppStateInner>>,
+    ticket: String,
+    path: String,
+) -> Result<usize, serde_json::Value> {
+    let s = state.tools.get(&ticket).ok_or_else(|| {
+        api_err(&OrganizerError::NotFound {
+            message: format!("unknown session {ticket}"),
+        })
+    })?;
+    let mut sel = s.selection.lock().unwrap();
+    if !sel.insert(path.clone()) {
+        sel.remove(&path);
+    }
+    Ok(sel.len())
+}
+
+/// Quarantine the current selection into the first included dir's
+/// dupes-found folder — an undoable Operation batch (ADR-16).
+#[tauri::command]
+pub fn tool_act_quarantine(
+    app: AppHandle,
+    state: State<'_, Arc<AppStateInner>>,
+    ticket: String,
+) -> Result<BatchRecord, serde_json::Value> {
+    let s = state.tools.get(&ticket).ok_or_else(|| {
+        api_err(&OrganizerError::NotFound {
+            message: format!("unknown session {ticket}"),
+        })
+    })?;
+    let sel = s.selection.lock().unwrap().clone();
+    if sel.is_empty() {
+        return Err(api_err(&OrganizerError::ValidationFailed {
+            message: "nothing selected".into(),
+            details: serde_json::Value::Null,
+        }));
+    }
+    let groups = s.groups.lock().unwrap().clone();
+    let flats = s.flats.lock().unwrap().clone();
+    // Build pseudo-items for planning (the domain needs Item structs).
+    let mut items: Vec<Item> = Vec::new();
+    for g in &groups {
+        for m in &g.members {
+            items.push(m.clone());
+        }
+    }
+    for f in &flats {
+        items.push(Item {
+            path: f.path.clone(),
+            size_bytes: f.size_bytes,
+            mtime: None,
+            ..Item::default()
+        });
+    }
+    // Only selected paths become dupes; everything else is a keeper.
+    let selected_group = DuplicateGroup {
+        group_id: format!("{ticket}-selection"),
+        signature: "tool-selection".into(),
+        media_kind: MediaKind::Photo,
+        members: items
+            .iter()
+            .filter(|i| sel.contains(&i.path))
+            .cloned()
+            .collect(),
+    };
+    let root = std::path::PathBuf::from(
+        // Quarantine lands under the first included directory.
+        selected_group.members[0].path.clone(),
+    )
+    .parent()
+    .map(|p| p.to_path_buf())
+    .unwrap_or_default();
+    let config = RunConfig {
+        source_trees: vec![root.to_string_lossy().to_string()],
+        dupes_found_dir: "dupes-found".into(),
+        sidecar_relocation: false,
+        ..RunConfig::default()
+    };
+    let _guard = state.store.lock().unwrap();
+    let operations = mo_domain::disposition::plan_operations(
+        &items,
+        std::slice::from_ref(&selected_group),
+        &config,
+        &root,
+        &state.gateway,
+        &state.geocoder,
+        None,
+    );
+    mo_domain::batch::validate_batch(
+        &operations,
+        &root,
+        &state.settings.allowed_roots,
+        &state.gateway,
+    )
+    .map_err(|e| api_err(&e))?;
+    let run_id = format!("tool-{ticket}");
+    let config_json = serde_json::to_string(&config).unwrap();
+    state
+        .with_store(|st| {
+            st.create_run(
+                &run_id,
+                &config.source_trees[0],
+                &config_json,
+                &state.clock.now_utc_iso(),
+            )
+        })
+        .map_err(|e| api_err(&e))?;
+    pipeline_like_execute(&state, &run_id, &operations, &config, &app)
+}
+
+/// Execute + append history via the same confirm path the run pipeline uses.
+fn pipeline_like_execute(
+    state: &Arc<AppStateInner>,
+    run_id: &str,
+    operations: &[Operation],
+    config: &RunConfig,
+    _app: &AppHandle,
+) -> Result<BatchRecord, serde_json::Value> {
+    let sink = NullSink;
+    let result = {
+        let guard = state.store.lock().unwrap();
+        let deps = state.deps(&guard);
+        mo_runner::pipeline::confirm_execute(
+            run_id,
+            operations.to_vec(),
+            config,
+            &deps,
+            &sink,
+            None,
+        )
+    };
+    match result {
+        Ok(batch) => {
+            state
+                .with_store(|s| s.set_run_state(run_id, RunState::Executed, None, None, None))
+                .ok();
+            Ok(batch)
+        }
+        Err(e) => Err(api_err(&e)),
+    }
+}
+
+struct NullSink;
+impl mo_runner::pipeline::EventSink for NullSink {
+    fn progress(&self, _event: ProgressEvent) {}
+}
+
+#[tauri::command]
+pub fn tool_discard(
+    state: State<'_, Arc<AppStateInner>>,
+    ticket: String,
+) -> Result<(), serde_json::Value> {
+    state.tools.remove(&ticket);
+    Ok(())
+}
