@@ -136,7 +136,9 @@ impl From<&OrganizerError> for ApiError {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum MediaKind {
+    #[default]
     Photo,
     Video,
 }
