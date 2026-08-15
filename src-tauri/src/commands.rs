@@ -110,7 +110,7 @@ async fn drive_run(
 
         // Detection stages (M4): exact dupes (Blake3+cache) + perceptual photos.
         // Video similarity arrives with M5 (similario).
-        let mut groups: Vec<mo_domain::item::DuplicateGroup>;
+        let mut groups: Option<Vec<mo_domain::item::DuplicateGroup>> = None;
         if config.run_mode != mo_domain::model::RunMode::Organize {
             *snap.state.lock().unwrap() = RunStateLite::Detecting;
             snap.emit(
@@ -144,35 +144,47 @@ async fn drive_run(
                 };
             let exact_count = exact.groups.len();
             let mut all_groups = exact.groups;
-            if exact_count == 0 {
-                snap.emit(
-                    RunStateLite::Detecting,
-                    0,
-                    None,
-                    "detecting similar photos",
-                    &sink,
-                );
-                let similar = match mo_tools::duplicates::scan_similar_images(
-                    &tool_params,
-                    config.sensitivity,
-                    &stop_flag,
-                    None,
-                ) {
+            let _ = exact_count;
+            snap.emit(
+                RunStateLite::Detecting,
+                0,
+                None,
+                "detecting similar photos",
+                &sink,
+            );
+            let similar = match mo_tools::duplicates::scan_similar_images(
+                &tool_params,
+                config.sensitivity,
+                &stop_flag,
+                None,
+            ) {
+                Ok(r) => r,
+                Err(e) => return finalize_failed(&app, &snap, &e, &guard),
+            };
+            all_groups.extend(similar.groups);
+            snap.emit(
+                RunStateLite::Detecting,
+                0,
+                None,
+                "detecting similar videos",
+                &sink,
+            );
+            let vids =
+                match mo_tools::files_scans::scan_similar_videos(&tool_params, &stop_flag, None) {
                     Ok(r) => r,
                     Err(e) => return finalize_failed(&app, &snap, &e, &guard),
                 };
-                all_groups.extend(similar.groups);
-            }
+            all_groups.extend(vids.groups);
             all_groups.sort_by(|a, b| a.members[0].path.cmp(&b.members[0].path));
-            groups = all_groups;
             // Enrich members with EXIF metadata for keeper election + UI.
-            for g in &mut groups {
+            for g in &mut all_groups {
                 for m in &mut g.members {
                     let meta = deps.metadata.read(&m.path, m.media_kind);
                     m.capture_date = meta.capture_date;
                     m.size_bytes = meta.size_bytes;
                 }
             }
+            groups = Some(all_groups);
         }
 
         *snap.state.lock().unwrap() = RunStateLite::Planning;
@@ -183,7 +195,9 @@ async fn drive_run(
             "planning disposition",
             &sink,
         );
-        let groups = Vec::new();
+        // Organize-only runs never entered the detection block above — they
+        // plan with zero groups (every file retained + organized).
+        let groups = groups.unwrap_or_default();
         let (operations, summary, group_previews) =
             match pipeline::plan(&snap, &config, items, groups, &deps) {
                 Ok(v) => v,
@@ -772,6 +786,55 @@ pub fn run_maintenance(
         .map_err(|e| api_err(&e))?;
     let size = state.with_store(|s| s.vacuum()).map_err(|e| api_err(&e))?;
     Ok(serde_json::json!({ "pruned": pruned, "db_size_bytes": size }))
+}
+
+/// Health composite (FR-45): broken + empty files + invalid symlinks +
+/// bad extensions in one report (supersedes the {scanned, zero_byte,
+/// unreadable} shape).
+#[tauri::command]
+pub fn health_check(
+    _state: State<'_, SharedAppState>,
+    roots: Vec<String>,
+) -> Result<serde_json::Value, serde_json::Value> {
+    let params = mo_tools::ToolParams {
+        included_directories: roots.clone(),
+        minimal_file_size: 0,
+        ..Default::default()
+    };
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let broken = mo_tools::scan_broken_files(&params, &stop, None).map_err(|e| api_err(&e))?;
+    let empty_files = mo_tools::scan_empty_files(&params, &stop, None).map_err(|e| api_err(&e))?;
+    let symlinks =
+        mo_tools::scan_invalid_symlinks(&params, &stop, None).map_err(|e| api_err(&e))?;
+    let bad_ext = mo_tools::scan_bad_extensions(&params, &stop, None).map_err(|e| api_err(&e))?;
+    Ok(serde_json::json!({
+        "scanned": broken.len() + empty_files.len() + symlinks.len() + bad_ext.len(),
+        "broken_files": broken.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
+        "zero_byte": empty_files.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
+        "unreadable": broken.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
+        "invalid_symlinks": symlinks.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
+        "bad_extensions": bad_ext.iter().map(|e| serde_json::json!({
+            "path": e.path, "size_bytes": e.size_bytes,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Empty-directories preview (#1 cleanup on czkawka's engine).
+#[tauri::command]
+pub fn empty_dirs_preview(
+    _state: State<'_, SharedAppState>,
+    roots: Vec<String>,
+) -> Result<serde_json::Value, serde_json::Value> {
+    let params = mo_tools::ToolParams {
+        included_directories: roots,
+        ..Default::default()
+    };
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dirs = mo_tools::scan_empty_folders(&params, &stop, None).map_err(|e| api_err(&e))?;
+    Ok(serde_json::json!({
+        "count": dirs.len(),
+        "dirs": dirs.iter().map(|d| d.path.clone()).collect::<Vec<_>>(),
+    }))
 }
 
 /// JPEG thumbnail bytes (FR-40). Returns a JSON array of byte values (the

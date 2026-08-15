@@ -21,7 +21,6 @@ crossbeam-channel = "0.5"
 walkdir = "2"
 kamadak-exif = "0.6"
 image = "0.25"
-ffmpeg-sidecar = "0.1"
 reverse_geocoder = "3"
 
 # internal crates

@@ -35,10 +35,7 @@ impl ThumbnailService {
             .unwrap_or_default();
         let is_video = matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "avi" | "m4v" | "webm");
         if is_video {
-            // M5 wires ffmpeg-sidecar frame extraction.
-            return Err(mo_domain::model::OrganizerError::MediaUnsupported {
-                message: "video thumbnails arrive with the M5 batch".into(),
-            });
+            return video_thumbnail(p, self.size);
         }
         if !matches!(
             ext.as_str(),
@@ -92,4 +89,40 @@ fn fit(img: &image::DynamicImage, size: u32) -> image::DynamicImage {
     let nw = ((w as f64 * scale).round() as u32).max(1);
     let nh = ((h as f64 * scale).round() as u32).max(1);
     img.resize_exact(nw, nh, image::imageops::FilterType::Lanczos3)
+}
+
+/// Extract a frame via the system ffmpeg (optional runtime dep — graceful
+/// MediaUnsupported when absent, ADR-14).
+fn video_thumbnail(path: &Path, size: u32) -> Result<Vec<u8>, mo_domain::model::OrganizerError> {
+    use std::process::Command;
+    let out = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-ss", "1", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-vf"])
+        .arg(format!("scale={size}:-1"))
+        .args(["-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
+        .output()
+        .map_err(|_| mo_domain::model::OrganizerError::MediaUnsupported {
+            message: "ffmpeg unavailable".into(),
+        })?;
+    if !out.status.success() || out.stdout.is_empty() {
+        // Very short clips may lack a frame at 1s — retry from 0.
+        let retry = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-vf"])
+            .arg(format!("scale={size}:-1"))
+            .args(["-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
+            .output()
+            .map_err(|_| mo_domain::model::OrganizerError::MediaUnsupported {
+                message: "ffmpeg unavailable".into(),
+            })?;
+        if !retry.status.success() || retry.stdout.is_empty() {
+            return Err(mo_domain::model::OrganizerError::UnreadableMedia {
+                message: "no frame extracted".into(),
+            });
+        }
+        return Ok(retry.stdout);
+    }
+    Ok(out.stdout)
 }

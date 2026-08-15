@@ -70,6 +70,8 @@ pub fn run() {
             commands::delete_preset,
             commands::run_maintenance,
             commands::get_thumbnail,
+            commands::health_check,
+            commands::empty_dirs_preview,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
