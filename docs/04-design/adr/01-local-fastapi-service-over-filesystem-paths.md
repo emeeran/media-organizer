@@ -1,6 +1,6 @@
 # ADR 01: Local FastAPI service operating on filesystem paths
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR 11 (native Tauri commands — sidecar deleted at cutover)
 - **Date:** 2026-08-12
 - **Resolves deferred item:** Q16 / CQ4 — Deployment & interface model
 - **Requirements:** FR-1, FR-5, FR-30, FR-31, FR-38, NFR-7, NFR-11

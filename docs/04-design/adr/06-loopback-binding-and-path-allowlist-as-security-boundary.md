@@ -1,6 +1,6 @@
 # ADR 06: Loopback-only binding + path allowlist as the security boundary
 
-- **Status:** Accepted
+- **Status:** Revised by ADR 15 (allowlist retained; loopback retired — no server)
 - **Date:** 2026-08-12
 - **Resolves deferred item:** Security model for a filesystem-mutating local service
 - **Requirements:** NFR-5, NFR-7, FR-5, FR-28, FR-31, FR-35

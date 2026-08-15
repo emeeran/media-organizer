@@ -1,6 +1,6 @@
 # ADR 10: Python-wheel media decode stack (streaming, no external binary)
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR 14 (Rust decode stack)
 - **Date:** 2026-08-12
 - **Resolves deferred item:** Media-decode dependency strategy (supports Q1/Q11; NFR-9/NFR-11)
 - **Requirements:** FR-3, FR-6, FR-8, FR-10, NFR-9, NFR-11, NFR-14

@@ -1,0 +1,17 @@
+[package]
+name = "mo-runner"
+description = "Run pipeline and tool sessions — Tauri-free, emits through an EventSink trait"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mo-domain = { workspace = true }
+mo-tools = { workspace = true }
+mo-media = { workspace = true }
+mo-store = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }

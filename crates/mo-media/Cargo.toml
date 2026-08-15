@@ -1,0 +1,15 @@
+[package]
+name = "mo-media"
+description = "Media adapters: EXIF metadata, geocoding, thumbnails, conversion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mo-domain = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+kamadak-exif = { workspace = true }
+image = { workspace = true }
+reverse_geocoder = { workspace = true }

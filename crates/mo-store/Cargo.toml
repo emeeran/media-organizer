@@ -1,0 +1,15 @@
+[package]
+name = "mo-store"
+description = "rusqlite persistence: history, batches, presets, checkpoints, tool sessions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mo-domain = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+rusqlite = { workspace = true }

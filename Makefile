@@ -5,19 +5,21 @@
 # Override it if you prefer, e.g.:   make spec CLAUDE_FLAGS="claude -p"
 #
 # Stage map: 1 domain · 2 reqs · 3 spec · 4 ADR(optional) · 5 review · 6 code · 7 tests
+#
+# Rust migration (ADRs 11-16): backend = Rust workspace, frontend = ui/.
+# The Python backend/ tree is frozen as the behavioral oracle until cutover
+# (M8), then deleted. Legacy targets: `make legacy-test`, `make legacy-sidecar`.
 
 CLAUDE_FLAGS := claude -p --permission-mode acceptEdits
 
-.PHONY: help setup domain reqs spec adr review code tests test run lint format clean all frontend-install frontend-build frontend-dev sidecar-build desktop
+.PHONY: help setup domain reqs spec adr review code tests test run lint format clean all frontend-install frontend-build desktop legacy-test legacy-sidecar
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "SDD Pipeline — make targets:\n\n"} /^[a-zA-Z_-]+:.*##/ { printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
-setup: ## Install/sync backend dependencies (auto-detects stack)
-	@if [ -f backend/pyproject.toml ]; then cd backend && uv sync; \
-	elif [ -f backend/package.json ]; then cd backend && npm install --no-audit --no-fund; \
-	elif [ -f backend/go.mod ]; then cd backend && go mod tidy; \
-	else echo "No recognized backend in backend/" >&2; exit 1; fi
+setup: ## Install/sync all dependencies (Rust workspace + frontend)
+	cargo fetch
+	cd ui && npm ci --no-audit --no-fund || npm install --no-audit --no-fund
 
 domain: ## Stage 1 - DOMAIN.md + CONTEXT_MAP.md from raw_idea.txt
 	$(CLAUDE_FLAGS) "$$(cat prompts/p0_domain.txt)"
@@ -48,28 +50,34 @@ code: review ## Stage 6 - implement SPEC.md (requires review PASS)
 tests: code ## Stage 7 - generate a test suite from SPEC.md + the implementation
 	$(CLAUDE_FLAGS) "$$(cat prompts/p5_tests.txt)"
 
-test: ## Run the backend test suite (auto-detects stack)
-	@if [ -f backend/pyproject.toml ]; then cd backend && uv run pytest -v; \
-	elif [ -f backend/package.json ]; then cd backend && npx jest; \
-	elif [ -f backend/go.mod ]; then cd backend && go test ./... -v; \
-	else echo "No recognized backend in backend/" >&2; exit 1; fi
+test: ## Run the full test suite (Rust workspace + frontend typecheck)
+	cargo test --workspace
+	cd ui && npx tsc --noEmit
 
-run: ## Start the dev server (auto-detects stack): py :8000 · node :3000 · go :8080
-	@if [ -f backend/pyproject.toml ]; then cd backend && uv run uvicorn app:app --host 127.0.0.1 --reload --port 8000; \
-	elif [ -f backend/package.json ]; then cd backend && npx ts-node src/app.ts; \
-	elif [ -f backend/go.mod ]; then cd backend && go run ./cmd/api; \
-	else echo "No recognized backend in backend/" >&2; exit 1; fi
+run: ## Run the desktop app in dev mode (Vite :5173 + in-process Rust backend)
+	cargo tauri dev
 
-frontend-install: ## Install the React frontend deps (backend/frontend)
-	cd backend/frontend && npm install --no-audit --no-fund
+lint: ## Lint / typecheck everything
+	cargo clippy --workspace --all-targets -- -D warnings
+	cd ui && npx tsc --noEmit
 
-frontend-build: ## Build the React frontend into backend/frontend/dist (served by FastAPI at /)
-	cd backend/frontend && npm run build
+format: ## Format code
+	cargo fmt --all
+	cd ui && npx prettier --write src || true
 
-frontend-dev: ## Vite dev server (:5173) — proxies API to the FastAPI loopback service on :8000
-	cd backend/frontend && npm run dev
+frontend-install: ## Install the React frontend deps (ui/)
+	cd ui && npm install --no-audit --no-fund
 
-sidecar-build: ## Freeze the FastAPI backend into a PyInstaller onefile sidecar (for the desktop app)
+frontend-build: ## Build the React frontend into ui/dist
+	cd ui && npm run build
+
+desktop: frontend-build ## Build the desktop .deb (native Rust backend, no sidecar)
+	cd src-tauri && cargo tauri build
+
+legacy-test: ## Run the FROZEN Python oracle suite (deleted at cutover M8)
+	cd backend && uv run pytest -v
+
+legacy-sidecar: ## Freeze the legacy Python sidecar (frozen stack — cutover deletes this)
 	cd backend && uv run pyinstaller --onefile --name media-organizer-backend \
 		--collect-all av --collect-all rawpy --collect-all pillow_heif \
 		--collect-all PIL --collect-all numpy --collect-all sqlalchemy --collect-all pydantic_core --collect-all reverse_geocoder \
@@ -80,25 +88,10 @@ sidecar-build: ## Freeze the FastAPI backend into a PyInstaller onefile sidecar 
 	@cp src-tauri/binaries/media-organizer-backend \
 		"src-tauri/binaries/media-organizer-backend-$$(rustc -vV | sed -n 's/host: //p')"
 
-desktop: sidecar-build ## Build the desktop .deb: rebuild frontend w/ sidecar URL, compile Tauri, bundle
-	cd backend/frontend && VITE_API_BASE=http://127.0.0.1:8765 npm run build
-	cd src-tauri && cargo tauri build
-
-lint: ## Lint / typecheck (auto-detects stack)
-	@if [ -f backend/pyproject.toml ]; then cd backend && uv run ruff check .; \
-	elif [ -f backend/package.json ]; then cd backend && npx tsc --noEmit; \
-	elif [ -f backend/go.mod ]; then cd backend && go vet ./...; \
-	else echo "No recognized backend in backend/" >&2; exit 1; fi
-
-format: ## Format code (Python: ruff --fix + black; others: no-op note)
-	@if [ -f backend/pyproject.toml ]; then cd backend && uv run ruff check --fix . && uv run black .; \
-	else echo "No auto-formatter configured for this stack."; fi
-
 clean: ## Remove build/test caches only (never source or docs)
-	@find backend \( -name .venv -o -name node_modules \) -prune -o \
-		-type d \( -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '.ruff_cache' \) \
+	@find . -path ./target -prune -o -path ./node_modules -prune -o \
+		-type d \( -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' \) \
 		-exec rm -rf {} + 2>/dev/null || true
-	@rm -rf backend/dist backend/htmlcov backend/.coverage 2>/dev/null || true
 	@echo "Cleaned build/test caches."
 
 all: setup tests ## Full pipeline: setup -> domain -> ... -> code -> tests
