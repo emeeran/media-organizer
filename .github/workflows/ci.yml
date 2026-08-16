@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install system deps (webkit + ffmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev ffmpeg
+
+      - name: Frontend install
+        working-directory: ui
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint (clippy + tsc)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cd ui && npx tsc --noEmit
+
+      - name: Format check
+        run: cargo fmt --all --check
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Frontend build
+        working-directory: ui
+        run: npm run build

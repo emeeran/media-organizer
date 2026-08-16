@@ -1,6 +1,6 @@
 # ADR 08: In-process async job manager with polling + SSE progress
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR 11 (events replace SSE)
 - **Date:** 2026-08-12
 - **Resolves deferred item:** Run lifecycle / progress-delivery integration pattern (FR-38/39)
 - **Requirements:** FR-30, FR-31, FR-38, FR-39, NFR-5, NFR-10, NFR-14

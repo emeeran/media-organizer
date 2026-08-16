@@ -1,6 +1,6 @@
 # ADR 03: Two-stage perceptual signature for duplicate detection
 
-- **Status:** Accepted
+- **Status:** Extended by ADR 12 (czkawka_core engine; corpus-calibrated mapping)
 - **Date:** 2026-08-12
 - **Resolves deferred item:** Q1 / Q11 — Concrete detection signature
 - **Requirements:** FR-8, FR-9, FR-10, FR-11, NFR-1, NFR-2, NFR-9

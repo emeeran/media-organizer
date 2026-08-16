@@ -1,0 +1,17 @@
+[package]
+name = "mo-tools"
+description = "czkawka_core wrappers for all 14 scan tools + composite utilities"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mo-domain = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+czkawka_core = { workspace = true }
+crossbeam-channel = { workspace = true }
+chrono = { workspace = true }
+log = "0.4"
+image = { workspace = true }

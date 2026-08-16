@@ -1,6 +1,6 @@
 # ADR 04: SQLite (via SQLAlchemy 2.x) for Operation History
 
-- **Status:** Accepted
+- **Status:** Extended by ADR 13 (rusqlite, schema reused verbatim)
 - **Date:** 2026-08-12
 - **Resolves deferred item:** CQ3 — History storage medium
 - **Requirements:** FR-29, FR-32, FR-33, FR-34, FR-35, FR-36, FR-37, NFR-3, NFR-12

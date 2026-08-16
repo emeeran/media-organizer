@@ -27,3 +27,5 @@ backend/bin/
 
 # ---- Tauri / desktop build outputs ----
 src-tauri/binaries/
+/target
+/src-tauri/target

@@ -1,14 +1,10 @@
 [package]
 name = "app"
-version = "0.5.0"
-description = "A Tauri App"
-authors = ["you"]
-license = ""
-repository = ""
-edition = "2021"
-rust-version = "1.77.2"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+description = "Media Organizer desktop app (Tauri 2, native Rust backend)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [lib]
 name = "app_lib"
@@ -18,9 +14,18 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.6.2", features = [] }
 
 [dependencies]
-serde_json = "1.0"
-serde = { version = "1.0", features = ["derive"] }
+serde_json = { workspace = true }
+serde = { workspace = true }
 log = "0.4"
 tauri = { version = "2.11.2", features = [] }
 tauri-plugin-log = "2"
-tauri-plugin-shell = "2"
+mo-domain = { workspace = true }
+mo-tools = { workspace = true }
+mo-media = { workspace = true }
+mo-store = { workspace = true }
+mo-runner = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+image = { workspace = true }
+crossbeam-channel = { workspace = true }
+czkawka_core = { workspace = true }

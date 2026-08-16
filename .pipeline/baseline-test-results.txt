@@ -1,0 +1,758 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling cfg-if v1.0.4
+   Compiling equivalent v1.0.2
+   Compiling hashbrown v0.17.1
+   Compiling memchr v2.8.3
+   Compiling autocfg v1.5.1
+   Compiling smallvec v1.15.2
+   Compiling libc v0.2.189
+   Compiling winnow v0.5.40
+   Compiling pkg-config v0.3.34
+   Compiling heck v0.5.0
+   Compiling target-lexicon v0.12.16
+   Compiling num-traits v0.2.19
+   Compiling log v0.4.33
+   Compiling version_check v0.9.5
+   Compiling version-compare v0.2.1
+   Compiling indexmap v2.14.0
+   Compiling thiserror v2.0.20
+   Compiling once_cell v1.21.4
+   Compiling stable_deref_trait v1.2.1
+   Compiling cfg-expr v0.15.8
+   Compiling itoa v1.0.18
+   Compiling thiserror v1.0.69
+   Compiling syn v3.0.3
+   Compiling syn v2.0.119
+   Compiling bytemuck v1.25.2
+   Compiling typenum v1.20.1
+   Compiling num-integer v0.1.47
+   Compiling zmij v1.0.23
+   Compiling pin-project-lite v0.2.17
+   Compiling siphasher v1.0.3
+   Compiling num-complex v0.4.6
+   Compiling crossbeam-utils v0.8.22
+   Compiling simd-adler32 v0.3.10
+   Compiling new_debug_unreachable v1.0.6
+   Compiling anyhow v1.0.104
+   Compiling crc32fast v1.5.0
+   Compiling syn v1.0.109
+   Compiling adler2 v2.0.1
+   Compiling parking_lot_core v0.9.12
+   Compiling miniz_oxide v0.8.9
+   Compiling hybrid-array v0.4.14
+   Compiling fnv v1.0.7
+   Compiling crossbeam-epoch v0.9.20
+   Compiling rand_core v0.10.1
+   Compiling getrandom v0.4.3
+   Compiling ident_case v1.0.1
+   Compiling time-core v0.1.9
+   Compiling num-conv v0.2.2
+   Compiling semver v1.0.28
+   Compiling crossbeam-deque v0.8.7
+   Compiling bitflags v2.13.1
+   Compiling alloc-no-stdlib v2.0.4
+   Compiling rayon-core v1.13.0
+   Compiling same-file v1.0.6
+   Compiling rustc_version v0.4.1
+   Compiling powerfmt v0.2.0
+   Compiling rustc-hash v2.1.3
+   Compiling deranged v0.5.8
+   Compiling byteorder v1.5.0
+   Compiling walkdir v2.5.0
+   Compiling alloc-stdlib v0.2.4
+   Compiling winnow v1.0.4
+   Compiling strength_reduce v0.2.4
+   Compiling either v1.17.0
+   Compiling crypto-common v0.2.2
+   Compiling transpose v0.2.3
+   Compiling primal-check v0.3.4
+   Compiling strsim v0.11.1
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling phf_shared v0.13.1
+   Compiling rustfft v6.4.1
+   Compiling find-msvc-tools v0.1.11
+   Compiling scopeguard v1.2.0
+   Compiling toml_writer v1.1.2+spec-1.1.0
+   Compiling shlex v2.0.1
+   Compiling lock_api v0.4.14
+   Compiling cc v1.4.3
+   Compiling rayon v1.12.0
+   Compiling toml_datetime v1.1.1+spec-1.1.0
+   Compiling utf8_iter v1.0.4
+   Compiling fastrand v2.5.0
+   Compiling parking_lot v0.12.5
+   Compiling base64 v0.22.1
+   Compiling serde_json v1.0.151
+   Compiling phf_generator v0.13.1
+   Compiling toml_parser v1.1.3+spec-1.1.0
+   Compiling uuid v1.24.1
+   Compiling const-oid v0.10.2
+   Compiling arrayvec v0.7.8
+   Compiling icu_properties_data v2.3.0
+   Compiling icu_normalizer_data v2.3.0
+   Compiling glob v0.3.4
+   Compiling cpufeatures v0.3.0
+   Compiling quick-xml v0.41.0
+   Compiling lazy_static v1.5.0
+   Compiling zlib-rs v0.6.7
+   Compiling dunce v1.0.5
+   Compiling paste v1.0.15
+   Compiling fdeflate v0.3.7
+   Compiling synstructure v0.13.2
+   Compiling num-bigint v0.4.8
+   Compiling tracing-core v0.1.36
+   Compiling no_std_io2 v0.9.4
+   Compiling iana-time-zone v0.1.65
+   Compiling libm v0.2.16
+   Compiling tracing v0.1.44
+   Compiling zerocopy v0.8.56
+   Compiling as-slice v0.2.1
+   Compiling proc-macro-error-attr v1.0.4
+   Compiling nom v8.0.0
+   Compiling built v0.8.1
+   Compiling av-scenechange v0.14.1
+   Compiling serde_derive v1.0.229
+   Compiling zerovec-derive v0.11.4
+   Compiling displaydoc v0.2.7
+   Compiling thiserror-impl v2.0.20
+   Compiling regex-lite v0.1.9
+   Compiling zerofrom-derive v0.1.7
+   Compiling yoke-derive v0.8.2
+   Compiling thiserror-impl v1.0.69
+   Compiling equator-macro v0.4.2
+   Compiling num-rational v0.4.2
+   Compiling phf_macros v0.13.1
+   Compiling equator v0.4.2
+   Compiling zerocopy-derive v0.8.56
+   Compiling aligned-vec v0.6.4
+   Compiling zeroize v1.9.0
+   Compiling cmov v0.5.4
+   Compiling rav1e v0.8.1
+   Compiling zerofrom v0.1.8
+   Compiling v_frame v0.3.9
+   Compiling flate2 v1.1.9
+   Compiling block-buffer v0.12.1
+   Compiling yoke v0.8.3
+   Compiling ctutils v0.4.2
+   Compiling profiling-procmacros v1.0.18
+   Compiling arg_enum_proc_macro v0.3.4
+   Compiling zerovec v0.11.7
+   Compiling aligned v0.4.3
+   Compiling time-macros v0.2.32
+   Compiling proc-macro-error v1.0.4
+   Compiling symphonia-core v0.6.1
+   Compiling pulp v0.22.3
+   Compiling quick-error v2.0.1
+   Compiling pastey v0.1.1
+   Compiling y4m v0.8.0
+   Compiling num_threads v0.1.7
+   Compiling profiling v1.0.18
+   Compiling digest v0.11.3
+   Compiling num-derive v0.4.2
+   Compiling jxl-bitstream v1.1.0
+   Compiling maybe-rayon v0.1.1
+   Compiling bitstream-io v4.10.0
+   Compiling tinystr v0.8.4
+   Compiling phf_codegen v0.13.1
+   Compiling av1-grain v0.2.5
+   Compiling itertools v0.14.0
+   Compiling raw-cpuid v11.6.0
+   Compiling simd_helpers v0.1.0
+   Compiling time v0.3.55
+   Compiling weezl v0.1.12
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling noop_proc_macro v0.3.0
+   Compiling reborrow v0.5.5
+   Compiling futures-core v0.3.34
+   Compiling typeid v1.0.3
+   Compiling imgref v1.12.2
+   Compiling zune-core v0.5.3
+   Compiling toml_datetime v0.6.3
+   Compiling serde_spanned v0.6.9
+   Compiling chrono v0.4.45
+   Compiling unic-langid-impl v0.9.6
+   Compiling zune-jpeg v0.5.15
+   Compiling loop9 v0.1.5
+   Compiling toml_edit v0.20.2
+   Compiling icu_locale_core v2.3.0
+   Compiling potential_utf v0.1.6
+   Compiling unic-langid v0.9.6
+   Compiling zerotrie v0.2.5
+   Compiling futures-macro v0.3.34
+   Compiling darling_core v0.23.0
+   Compiling avif-serialize v0.8.9
+   Compiling symphonia-metadata v0.6.1
+   Compiling brotli-decompressor v5.0.3
+   Compiling zune-inflate v0.2.54
+   Compiling color_quant v1.1.0
+   Compiling symphonia-common v0.6.1
+   Compiling lebe v0.5.3
+   Compiling slab v0.4.12
+   Compiling bit_field v0.10.3
+   Compiling pxfm v0.1.30
+   Compiling toml v0.8.2
+   Compiling fax v0.2.7
+   Compiling byteorder-lite v0.1.0
+   Compiling futures-task v0.3.34
+   Compiling rgb v0.8.53
+   Compiling erased-serde v0.4.10
+   Compiling system-deps v6.2.2
+   Compiling futures-util v0.3.34
+   Compiling image-webp v0.2.4
+   Compiling proc-macro-crate v2.0.2
+   Compiling gif v0.14.2
+   Compiling half v2.7.1
+   Compiling icu_provider v2.3.0
+   Compiling icu_collections v2.3.0
+   Compiling darling_macro v0.23.0
+   Compiling tiff v0.11.3
+   Compiling jxl-oxide-common v1.0.0
+   Compiling png v0.18.1
+   Compiling jxl-grid v0.6.2
+   Compiling type-map v0.5.1
+   Compiling qoi v0.4.1
+   Compiling aho-corasick v1.1.5
+   Compiling mime v0.3.17
+   Compiling unicase v2.9.0
+   Compiling heck v0.4.1
+   Compiling glib-sys v0.18.1
+   Compiling gobject-sys v0.18.0
+   Compiling gio-sys v0.18.1
+   Compiling gdk-sys v0.18.2
+   Compiling moxcms v0.8.1
+   Compiling exr v1.74.2
+   Compiling regex-syntax v0.8.11
+   Compiling unic-char-range v0.9.0
+   Compiling unic-common v0.9.0
+   Compiling unic-char-property v0.9.0
+   Compiling unic-ucd-version v0.9.0
+   Compiling futures-executor v0.3.34
+   Compiling glib-macros v0.18.5
+   Compiling mime_guess v2.0.5
+   Compiling pango-sys v0.18.0
+   Compiling cairo-sys-rs v0.18.2
+   Compiling gdk-pixbuf-sys v0.18.0
+   Compiling ravif v0.13.0
+   Compiling darling v0.23.0
+   Compiling futures-channel v0.3.34
+   Compiling jxl-coding v1.0.1
+   Compiling phf v0.13.1
+   Compiling jxl-threadpool v1.0.0
+   Compiling string_cache_codegen v0.6.1
+   Compiling block-padding v0.4.2
+   Compiling regex-automata v0.4.18
+   Compiling precomputed-hash v0.1.1
+   Compiling bytes v1.12.1
+   Compiling rustversion v1.0.23
+   Compiling web_atoms v0.2.6
+   Compiling inout v0.2.2
+   Compiling serde_with_macros v3.22.0
+   Compiling sha2 v0.11.0
+   Compiling unic-ucd-ident v0.9.0
+   Compiling atk-sys v0.18.2
+   Compiling icu_normalizer v2.3.0
+   Compiling icu_properties v2.3.0
+   Compiling fluent-syntax v0.12.0
+   Compiling serde_spanned v1.1.1
+   Compiling self_cell v1.3.0
+   Compiling image v0.25.10
+   Compiling target-features v0.1.6
+   Compiling rust-embed-utils v8.12.0
+   Compiling glib v0.18.5
+   Compiling http v1.5.0
+   Compiling idna_adapter v1.2.2
+   Compiling regex v1.13.1
+   Compiling cipher v0.5.2
+   Compiling string_cache v0.9.0
+   Compiling jxl-modular v0.11.3
+   Compiling jxl-image v0.13.0
+   Compiling brotli v8.0.4
+   Compiling mo-domain v1.0.0 (/home/em/code/finished/media-organizer/crates/mo-domain)
+   Compiling ctor-proc-macro v0.0.7
+   Compiling foldhash v0.2.0
+   Compiling dtoa v1.0.11
+   Compiling percent-encoding v2.3.2
+   Compiling allocator-api2 v0.2.21
+   Compiling dtoa-short v0.3.5
+   Compiling form_urlencoded v1.2.2
+   Compiling ctor v0.8.0
+   Compiling jxl-vardct v0.11.1
+   Compiling hashbrown v0.16.1
+   Compiling toml v1.1.4+spec-1.1.0
+   Compiling idna v1.1.0
+   Compiling rust-embed-impl v8.12.0
+   Compiling basic-toml v0.1.10
+   Compiling toml v0.5.11
+   Compiling selectors v0.36.1
+   Compiling cssparser-macros v0.6.1
+   Compiling derive_more-impl v2.1.1
+   Compiling crossbeam-channel v0.5.16
+   Compiling tendril v0.5.1
+   Compiling indexmap v1.9.3
+   Compiling object v0.37.3
+   Compiling tinyvec_macros v0.1.1
+   Compiling strsim v0.10.0
+   Compiling gio v0.18.4
+   Compiling camino v1.2.5
+   Compiling markup5ever v0.38.0
+   Compiling tinyvec v1.12.0
+   Compiling darling_core v0.14.4
+   Compiling find-crate v0.6.3
+   Compiling cssparser v0.36.0
+   Compiling i18n-config v0.4.8
+   Compiling multiversion-macros v0.8.0
+   Compiling derive_more v2.1.1
+   Compiling url v2.5.8
+   Compiling jxl-frame v0.13.3
+   Compiling gtk-sys v0.18.2
+   Compiling intl-memoizer v0.5.3
+   Compiling intl_pluralrules v7.0.2
+   Compiling fluent-langneg v0.13.1
+   Compiling serde_derive_internals v0.29.1
+   Compiling toml_edit v0.25.13+spec-1.1.0
+   Compiling servo_arc v0.4.3
+   Compiling matrixmultiply v0.3.11
+   Compiling hashbrown v0.12.3
+   Compiling cpubits v0.1.1
+   Compiling cfg_aliases v0.2.2
+   Compiling radium v0.7.0
+   Compiling futures-io v0.3.34
+   Compiling gimli v0.32.3
+   Compiling arrayref v0.3.9
+   Compiling schemars v0.8.22
+   Compiling bit-vec v0.8.0
+   Compiling schemars_derive v0.8.22
+   Compiling bit-set v0.8.0
+   Compiling proc-macro-crate v3.5.0
+   Compiling darling_macro v0.14.4
+   Compiling nix v0.31.3
+   Compiling aes v0.9.2
+   Compiling multiversion v0.8.0
+   Compiling fluent-bundle v0.16.0
+   Compiling i18n-embed-impl v0.8.4
+   Compiling html5ever v0.38.0
+   Compiling cfb v0.7.3
+   Compiling jsonptr v0.6.3
+   Compiling jxl-color v0.11.0
+   Compiling arc-swap v1.9.2
+   Compiling cargo-platform v0.1.9
+   Compiling realfft v3.5.0
+   Compiling blake3 v1.8.6
+   Compiling addr2line v0.25.1
+   Compiling polycool v0.4.0
+   Compiling rustc-demangle v0.1.28
+   Compiling tap v1.0.1
+   Compiling dyn-clone v1.0.20
+   Compiling constant_time_eq v0.4.2
+   Compiling libbz2-rs-sys v0.2.5
+   Compiling litrs v1.0.0
+   Compiling rawpointer v0.2.1
+   Compiling extended v0.1.0
+   Compiling option-ext v0.2.0
+   Compiling rustix v1.1.4
+   Compiling crc-catalog v2.5.0
+   Compiling rle-decode-fast v1.0.3
+   Compiling float-cmp v0.9.0
+   Compiling crc v3.4.0
+   Compiling libflate_lz77 v2.3.0
+   Compiling strict-num v0.1.1
+   Compiling symphonia-format-riff v0.6.1
+   Compiling dom_query v0.27.0
+   Compiling document-features v0.2.12
+   Compiling wyz v0.5.1
+   Compiling bzip2 v0.6.1
+   Compiling kurbo v0.13.1
+   Compiling serde-untagged v0.1.9
+   Compiling cargo_metadata v0.19.2
+   Compiling rubato v0.16.2
+   Compiling jxl-render v0.12.4
+   Compiling backtrace v0.3.76
+   Compiling plist v1.10.0
+   Compiling infer v0.19.0
+   Compiling json-patch v3.0.1
+   Compiling fluent v0.17.0
+   Compiling num_enum_derive v0.7.6
+   Compiling darling v0.14.4
+   Compiling jxl-jbr v0.2.1
+   Compiling urlpattern v0.3.0
+   Compiling unicode-normalization v0.1.25
+   Compiling rust-embed v8.12.0
+   Compiling cbc v0.2.1
+   Compiling serde_with v3.22.0
+   Compiling rawler v0.7.2
+   Compiling symphonia-codec-vorbis v0.6.1
+   Compiling symphonia-format-ogg v0.6.1
+   Compiling symphonia-codec-aac v0.6.1
+   Compiling symphonia-format-isomp4 v0.6.1
+   Compiling symphonia-bundle-flac v0.6.1
+   Compiling symphonia-codec-alac v0.6.1
+   Compiling symphonia-format-caf v0.6.1
+   Compiling symphonia-format-mkv v0.6.1
+   Compiling symphonia-codec-pcm v0.6.1
+   Compiling symphonia-bundle-mp3 v0.6.1
+   Compiling symphonia-codec-adpcm v0.6.1
+   Compiling hmac v0.13.0
+   Compiling rustdct v0.7.1
+   Compiling chacha20 v0.10.1
+   Compiling filetime v0.2.29
+   Compiling num-iter v0.1.46
+   Compiling proc-macro-error-attr3 v3.1.0
+   Compiling is-docker v0.2.0
+   Compiling encoding_rs v0.8.35
+   Compiling jiff-core v0.1.0
+   Compiling unicode-properties v0.1.4
+   Compiling web-time v1.1.0
+   Compiling adler32 v1.2.0
+   Compiling glibc_musl_version v0.1.0
+   Compiling bumpalo v3.20.3
+   Compiling linux-raw-sys v0.12.1
+   Compiling funty v2.0.0
+   Compiling unicode-bidi v0.3.18
+   Compiling dary_heap v0.3.9
+   Compiling czkawka_core v12.0.1
+   Compiling libflate v2.3.1
+   Compiling bitvec v1.1.1
+   Compiling zopfli v0.8.3
+   Compiling jiff v0.2.35
+   Compiling stringprep v0.1.5
+   Compiling proc-macro-error3 v3.1.0
+   Compiling cfb v0.14.0
+   Compiling is-wsl v0.4.0
+   Compiling symphonia v0.6.1
+   Compiling num v0.4.3
+   Compiling rand v0.10.2
+   Compiling tauri-utils v2.9.3
+   Compiling pbkdf2 v0.13.0
+   Compiling jxl-oxide v0.12.6
+   Compiling num_enum v0.7.6
+   Compiling i18n-embed v0.16.0
+   Compiling fun_time_derive v0.3.4
+   Compiling svgtypes v0.16.1
+   Compiling rusty-chromaprint v0.3.0
+   Compiling fast_image_resize v6.1.0
+   Compiling ndarray v0.17.2
+   Compiling tiny-skia-path v0.12.0
+   Compiling hamming-bitwise-fast v1.1.0
+   Compiling hashlink v0.11.1
+   Compiling ecb v0.2.0
+   Compiling bincode v1.3.3
+   Compiling md-5 v0.11.0
+   Compiling sha1 v0.11.0
+   Compiling lofty_attr v0.12.0
+   Compiling enumn v0.1.14
+   Compiling ogg_pager v0.7.2
+   Compiling memmap2 v0.9.11
+   Compiling dirs-sys-next v0.1.2
+   Compiling simplecss v0.2.2
+   Compiling quick-xml v0.37.5
+   Compiling roxmltree v0.21.1
+   Compiling memoffset v0.9.1
+   Compiling rangemap v1.8.0
+   Compiling triple_accel v0.3.4
+   Compiling typed-path v0.12.3
+   Compiling data-encoding v2.11.1
+   Compiling imagesize v0.14.0
+   Compiling twox-hash v2.1.3
+   Compiling xmlwriter v0.1.0
+   Compiling termcolor v1.4.1
+   Compiling bitflags v1.3.2
+   Compiling urlencoding v2.1.3
+   Compiling sys-locale v0.3.2
+   Compiling hex v0.4.3
+   Compiling weezl v0.2.1
+   Compiling ppmd-rust v1.4.0
+   Compiling md5 v0.8.1
+   Compiling arraydeque v0.5.1
+   Compiling tz-rs v0.7.3
+   Compiling pico-args v0.5.0
+   Compiling data-url v0.3.2
+   Compiling lzma-rust2 v0.18.1
+   Compiling yaml-rust2 v0.11.0
+   Compiling lopdf v0.44.0
+   Compiling usvg v0.47.0
+   Compiling handsome_logger v0.9.2
+   Compiling gdk-pixbuf v0.18.5
+   Compiling pango v0.18.3
+   Compiling similario_core v0.2.1
+   Compiling bk-tree v0.5.0
+   Compiling trash v5.2.6
+   Compiling sevenz-rust2 v0.21.4
+   Compiling zip v8.6.0
+   Compiling ruzstd v0.8.3
+   Compiling image_hasher v3.1.1
+   Compiling lofty v0.24.0
+   Compiling tempfile v3.27.0
+   Compiling little_exif v0.6.23
+   Compiling directories-next v2.0.0
+   Compiling i18n-embed-fl v0.10.1
+   Compiling fun_time v0.3.4
+   Compiling os_info v3.15.0
+   Compiling infer v0.22.0
+   Compiling open v5.4.1
+   Compiling tar v0.4.46
+   Compiling log-panics v2.1.0
+   Compiling lzma-rs v0.3.0
+   Compiling cairo-rs v0.18.5
+   Compiling bzip2-rs v0.1.2
+   Compiling file-rotate v0.8.0
+   Compiling toml_edit v0.19.15
+   Compiling humansize v2.1.3
+   Compiling itertools v0.15.0
+   Compiling field-offset v0.3.6
+   Compiling vcpkg v0.2.15
+   Compiling static_assertions v1.1.0
+   Compiling deunicode v1.6.2
+   Compiling xxhash-rust v0.8.18
+   Compiling ttf-parser v0.25.1
+   Compiling libsqlite3-sys v0.35.0
+   Compiling gdk v0.18.2
+   Compiling proc-macro-crate v1.3.1
+   Compiling soup3-sys v0.5.0
+   Compiling javascriptcore-rs-sys v1.1.1
+   Compiling toml_datetime v0.7.5+spec-1.1.0
+   Compiling generic-array v0.14.7
+   Compiling gtk v0.18.2
+   Compiling winnow v0.7.15
+   Compiling foldhash v0.1.5
+   Compiling hashbrown v0.15.5
+   Compiling gtk3-macros v0.18.2
+   Compiling atk v0.18.2
+   Compiling dirs-sys v0.5.0
+   Compiling toml v0.9.12+spec-1.1.0
+   Compiling embed-resource v3.0.11
+   Compiling webkit2gtk-sys v2.0.2
+   Compiling x11 v2.21.0
+   Compiling csv-core v0.1.13
+   Compiling ryu v1.0.23
+   Compiling cargo_toml v0.22.3
+   Compiling csv v1.4.0
+   Compiling tauri-winres v0.3.6
+   Compiling dirs v6.0.0
+   Compiling hashlink v0.10.0
+   Compiling gdkx11-sys v0.18.2
+   Compiling kiddo v0.2.5
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling mutate_once v0.1.2
+   Compiling fallible-iterator v0.3.0
+   Compiling reverse_geocoder v3.0.1
+   Compiling kamadak-exif v0.6.1
+   Compiling tauri-build v2.6.3
+   Compiling dpi v0.1.2
+   Compiling cookie v0.18.2
+   Compiling libdbus-sys v0.2.7
+   Compiling x11-dl v2.21.0
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling soup3 v0.5.0
+   Compiling javascriptcore-rs v1.1.2
+   Compiling raw-window-handle v0.6.2
+   Compiling tauri v2.11.5
+   Compiling png v0.17.16
+   Compiling digest v0.10.7
+   Compiling mo-media v1.0.0 (/home/em/code/finished/media-organizer/crates/mo-media)
+   Compiling dlopen2_derive v0.4.3
+   Compiling cpufeatures v0.2.17
+   Compiling wry v0.55.1
+   Compiling tauri-runtime v2.11.3
+   Compiling dlopen2 v0.8.2
+   Compiling sha2 v0.10.9
+   Compiling ico v0.5.0
+   Compiling dbus v0.9.12
+   Compiling gdkx11 v0.18.2
+   Compiling tauri-plugin v2.6.3
+   Compiling gdkwayland-sys v0.18.2
+   Compiling getrandom v0.3.4
+   Compiling unicode-segmentation v1.13.3
+   Compiling tauri-runtime-wry v2.11.4
+   Compiling tauri-plugin-log v2.9.0
+   Compiling tauri-codegen v2.6.3
+   Compiling keyboard-types v0.7.0
+   Compiling serialize-to-javascript-impl v0.1.2
+   Compiling tokio v1.53.1
+   Compiling serialize-to-javascript v0.1.2
+   Compiling serde_repr v0.1.21
+   Compiling rusqlite v0.37.0
+   Compiling app v1.0.0 (/home/em/code/finished/media-organizer/src-tauri)
+   Compiling fern v0.7.1
+   Compiling tauri-macros v2.6.3
+   Compiling mo-store v1.0.0 (/home/em/code/finished/media-organizer/crates/mo-store)
+   Compiling mo-tools v1.0.0 (/home/em/code/finished/media-organizer/crates/mo-tools)
+   Compiling mo-runner v1.0.0 (/home/em/code/finished/media-organizer/crates/mo-runner)
+   Compiling webkit2gtk v2.0.2
+   Compiling tao v0.35.3
+   Compiling muda v0.19.3
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 32s
+     Running unittests src/lib.rs (target/debug/deps/app_lib-973a5fa1b68d6645)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/app-bd95601d384e8a05)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/mo_domain-4085e48b970128c3)
+
+running 41 tests
+test batch::tests::execute_applies_in_seq_and_snapshots ... ok
+test batch::tests::execute_rolls_back_on_failure ... ok
+test batch::tests::validate_rejects_dest_colliding_with_source ... ok
+test batch::tests::validate_allowed_roots ... ok
+test batch::tests::resolve_existing_renumbers_conflicts ... ok
+test batch::tests::validate_rejects_duplicate_destinations_case_folded ... ok
+test batch::tests::validate_rejects_existing_on_disk ... ok
+test batch::tests::validate_rejects_ill_formed_inverse ... ok
+test batch::tests::validate_rejects_missing_destination ... ok
+test disposition::tests::dedupe_quarantines_dupes_with_labels ... ok
+test disposition::tests::forced_keeper_overrides ... ok
+test disposition::tests::quarantine_collision_gets_counter ... ok
+test disposition::tests::rename_by_date_buckets_two_digit ... ok
+test disposition::tests::sidecars_follow_dupes ... ok
+test item::tests::aware_offsets_keep_utc_instant ... ok
+test item::tests::parses_naive_and_aware ... ok
+test naming::tests::collision_respects_on_disk_existing ... ok
+test naming::tests::split ... ok
+test organize::tests::by_date_month_default ... ok
+test naming::tests::collision_case_folded ... ok
+test item::tests::date_parts_formats ... ok
+test naming::tests::collision_appends_counter_before_ext ... ok
+test organize::tests::by_date_unknown_bucket ... ok
+test organize::tests::by_extension_buckets ... ok
+test organize::tests::in_place_keeps_parent ... ok
+test organize::tests::is_within_basic ... ok
+test organize::tests::sanitize_replaces_unsafe_and_collapses ... ok
+test purity_tests::domain_depends_only_on_pure_crates ... ok
+test selection::tests::forced_keeper_overrides_strategy ... ok
+test selection::tests::forced_keeper_unknown_member_falls_back ... ok
+test selection::tests::largest_picks_biggest_then_earliest ... ok
+test selection::tests::most_recent_picks_latest ... ok
+test selection::tests::no_date_falls_last_then_min_path ... ok
+test selection::tests::original_picks_earliest_capture ... ok
+test undo::tests::history_empty_when_nothing_executed ... ok
+test undo::tests::lifo_violation_when_not_latest ... ok
+test undo::tests::refuses_when_destination_modified ... ok
+test undo::tests::refuses_when_source_occupied ... ok
+test undo::tests::undo_last_restores_sources_in_reverse_seq ... ok
+test utilities::tests::no_ext_files ... ok
+test utilities::tests::styles ... ok
+
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/mo_media-c853cbf608826c35)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/mo_runner-4889a1fd266bf911)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/pipeline_e2e.rs (target/debug/deps/pipeline_e2e-134b23238c6d0e35)
+
+running 2 tests
+test dupes_found_folder_excluded_from_scan_fr4 ... ok
+test organize_run_preview_confirm_undo_roundtrip ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s
+
+     Running unittests src/lib.rs (target/debug/deps/mo_store-728d07a73bb053b0)
+
+running 10 tests
+test migrate::tests::target_exists_skips_migration ... ok
+test migrate::tests::no_legacy_no_migration ... ok
+test tests::checkpoints_roundtrip ... ok
+test tests::operations_append_only_trigger_blocks_update ... ok
+test tests::batch_lifo_and_undo_events ... ok
+test tests::presets_crud ... ok
+test tests::run_lifecycle_persists_state_and_preview ... ok
+test tests::tool_sessions_paginated ... ok
+test tests::prune_and_vacuum ... ok
+test migrate::manual_legacy_tests::manual_legacy_opens_reads_and_extends ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.55s
+
+     Running unittests src/lib.rs (target/debug/deps/mo_tools-6f03a935b27482fd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/detection_corpus.rs (target/debug/deps/detection_corpus-95a2a3e8b5c384d8)
+
+running 4 tests
+test cancellation_yields_error_not_hang ... ok
+test exact_copies_group ... ok
+test reencoded_copy_groups_perceptually ... ok
+test distinct_images_do_not_group ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running tests/files_scans.rs (target/debug/deps/files_scans-239d93d5be00da8f)
+
+running 6 tests
+test invalid_symlinks_detected ... ok
+test big_files_ranked ... ok
+test temporary_files_detected ... ok
+test bad_extensions_detected ... ok
+test empty_folders_and_files_detected ... ok
+test reencoded_video_groups ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.33s
+
+     Running tests/m7_utilities.rs (target/debug/deps/m7_utilities-28f6f124b093a9bb)
+
+running 3 tests
+test sanitize_pairs_with_bad_names ... ok
+test bad_names_flagged ... ok
+test exif_remover_writes_copies_and_keeps_originals ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests app_lib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mo_domain
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mo_media
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mo_runner
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mo_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mo_tools
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+tsc clean

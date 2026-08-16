@@ -22,6 +22,12 @@ security / scaling choices.
 | 08 | [In-process async job manager with polling + SSE progress](08-in-process-async-jobs-with-sse.md) | Integration / interface | FR-38/39 | FR-30/31/38/39, NFR-5/10/14 |
 | 09 | [Transactional execute with inverse-rollback and fingerprint undo-safety](09-transactional-execute-with-inverse-rollback-and-undo-safety.md) | Safety / atomicity | Atomicity & reversibility | FR-28/29/32–35, NFR-3/15 |
 | 10 | [Python-wheel media decode stack (streaming, no external binary)](10-python-wheel-media-decode-stack-no-external-binary.md) | Frameworks / portability | Decode dependency strategy | FR-3/6/8/10, NFR-9/11/14 |
+| 11 | [Native Tauri commands and events replace the HTTP/SSE sidecar](11-native-tauri-commands-over-http-sse.md) | Deployment / interface | Rust migration | FR-38/39, FR-41 |
+| 12 | [czkawka_core as the scanning/detection engine](12-czkawka-core-as-detection-engine.md) | Core algorithm | 14-tool integration | FR-8..11, FR-42..44 |
+| 13 | [rusqlite (bundled) for persistence](13-rusqlite-embedded-persistence.md) | Data store | Rust persistence | FR-29/32..37, FR-53 |
+| 14 | [Rust media decode stack](14-rust-media-decode-stack.md) | Frameworks / portability | Decode dependency strategy | FR-3/6/40 |
+| 15 | [In-process security boundary](15-in-process-security-boundary.md) | Security | Security model | NFR-5/7, FR-28/31 |
+| 16 | [All mutations flow through Operation batches (undoable deletion)](16-undoable-deletion-policy.md) | Safety / atomicity | Tool-suite safety | FR-23..37, FR-47 |
 
 ## How these relate
 
@@ -34,3 +40,15 @@ security / scaling choices.
   memory-bounded.
 - **ADR 04** + **ADR 09** together deliver the reversibility guarantee (durable append-only
   history + transactional, safe execution/undo).
+
+## Rust migration (v1.0) — ADRs 11–16
+
+- **ADR 11** supersedes **01/08**: the sidecar is deleted; commands/events run in-process.
+- **ADR 12** extends **03**: czkawka_core (MIT) is the scan engine behind the `mo-tools`
+  wrapper; Krokiet UX concepts only, zero GPL code.
+- **ADR 13** extends **04**: rusqlite reuses the schema verbatim; legacy DBs migrate forward.
+- **ADR 14** supersedes **10**: kamadak-exif / image / rawler / libheif-gated HEIC /
+  ffmpeg-sidecar (thumbnails only).
+- **ADR 15** revises **06**: allowlist kept, loopback retired.
+- **ADR 16** generalizes **09** to all 14 tools: every mutation is an undoable Operation
+  batch; czkawka's delete helpers are never called.
