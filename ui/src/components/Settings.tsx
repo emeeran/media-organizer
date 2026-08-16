@@ -101,7 +101,7 @@ export default function Settings({ theme, onTheme, config, onApplyConfig }: Prop
               {settings === null ? (
                 <span className="muted">Loading…</span>
               ) : settings.allowed_roots.length === 0 ? (
-                <span className="muted">None — allowlist empty (sources refused)</span>
+                <span className="muted">None — allowlist empty (all paths permitted; set MEDIA_ORG_ALLOWED_ROOTS to restrict)</span>
               ) : (
                 settings.allowed_roots.map((r) => (
                   <code key={r} className="root-chip">

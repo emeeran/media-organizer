@@ -7,13 +7,30 @@ use crate::model::{DateGranularity, MediaKind, OrganizationMode};
 use std::path::{Path, PathBuf};
 
 /// True iff `child` resolves to `root` or a descendant of it (FR-5, §12).
-/// Lexicographic check on lexical components — no fs round-trip, matching the
-/// Python `resolve(strict=False)` behavior for existing paths.
+/// Canonicalizes both sides first so `..` segments and symlinks cannot escape
+/// the boundary; falls back to lexical comparison when canonicalization fails
+/// (nonexistent path → caller decides, typically reject).
 pub fn is_within(child: &Path, root: &Path) -> bool {
+    let (c, r) = match (std::fs::canonicalize(child), std::fs::canonicalize(root)) {
+        (Ok(c), Ok(r)) => (c, r),
+        _ => return is_within_lexical(child, root),
+    };
+    c.starts_with(&r)
+}
+
+/// Lexical containment only — used when a path doesn't exist on disk yet.
+fn is_within_lexical(child: &Path, root: &Path) -> bool {
     let c: Vec<_> = child.components().collect();
     let r: Vec<_> = root.components().collect();
     if c == r {
         return true;
+    }
+    // Reject any `..` in the child: a lexical prefix check can be escaped
+    // otherwise (`/root/../etc` reads as inside `/root`).
+    if c.iter()
+        .any(|comp| comp.as_os_str().to_string_lossy() == "..")
+    {
+        return false;
     }
     c.len() > r.len() && c[..r.len()] == r[..]
 }
@@ -127,6 +144,20 @@ mod tests {
         assert!(is_within(Path::new("/a"), Path::new("/a")));
         assert!(!is_within(Path::new("/ab"), Path::new("/a")));
         assert!(!is_within(Path::new("/x"), Path::new("/a")));
+    }
+
+    #[test]
+    fn traversal_rejected() {
+        // Canonicalization on missing paths falls back to lexical — which must
+        // refuse `..` rather than prefix-match it away.
+        assert!(!is_within(
+            Path::new("/root/../etc/passwd"),
+            Path::new("/root")
+        ));
+        assert!(!is_within(
+            Path::new("/root/sub/../../etc"),
+            Path::new("/root")
+        ));
     }
 
     #[test]

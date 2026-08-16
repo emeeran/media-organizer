@@ -34,7 +34,7 @@ pub(crate) fn api_err(e: &OrganizerError) -> serde_json::Value {
     serde_json::to_value(ApiError::from(e)).unwrap_or_default()
 }
 
-fn under_allowed_root(path: &Path, allowed_roots: &[String]) -> bool {
+pub(crate) fn under_allowed_root(path: &Path, allowed_roots: &[String]) -> bool {
     if allowed_roots.is_empty() {
         return true;
     }
@@ -823,9 +823,10 @@ pub fn run_maintenance(
 /// unreadable} shape).
 #[tauri::command]
 pub fn health_check(
-    _state: State<'_, SharedAppState>,
+    state: State<'_, SharedAppState>,
     roots: Vec<String>,
 ) -> Result<serde_json::Value, serde_json::Value> {
+    ensure_allowed(&roots, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
     let params = mo_tools::ToolParams {
         included_directories: roots.clone(),
         minimal_file_size: 0,
@@ -852,9 +853,10 @@ pub fn health_check(
 /// Empty-directories preview (#1 cleanup on czkawka's engine).
 #[tauri::command]
 pub fn empty_dirs_preview(
-    _state: State<'_, SharedAppState>,
+    state: State<'_, SharedAppState>,
     roots: Vec<String>,
 ) -> Result<serde_json::Value, serde_json::Value> {
+    ensure_allowed(&roots, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
     let params = mo_tools::ToolParams {
         included_directories: roots,
         ..Default::default()
@@ -876,5 +878,22 @@ pub fn get_thumbnail(
     size: Option<u32>,
 ) -> Result<Vec<u8>, serde_json::Value> {
     let _ = size; // service built with the configured size
+    ensure_allowed(&[path.clone()], &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
     state.thumbnails.thumbnail(&path).map_err(|e| api_err(&e))
+}
+
+/// Validate that every path is under an allowed root (ADR-15). Used by every
+/// command that touches the filesystem.
+pub(crate) fn ensure_allowed(
+    paths: &[String],
+    allowed_roots: &[String],
+) -> Result<(), OrganizerError> {
+    for p in paths {
+        if !under_allowed_root(Path::new(p), allowed_roots) {
+            return Err(OrganizerError::PathNotAllowed {
+                message: format!("path outside allowed roots: {p}"),
+            });
+        }
+    }
+    Ok(())
 }

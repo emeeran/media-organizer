@@ -10,6 +10,10 @@ use std::sync::Arc;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn state_settings_warning(s: &settings::AppSettings) -> bool {
+    s.allowed_roots.is_empty()
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -27,6 +31,11 @@ pub fn run() {
             let store = mo_store::Store::open(&settings.history_db_path).map_err(|e| {
                 Box::<dyn std::error::Error>::from(format!("store open failed: {e}"))
             })?;
+            if state_settings_warning(&settings) {
+                log::warn!(
+                    "MEDIA_ORG_ALLOWED_ROOTS is empty — all filesystem paths are permitted (dev default)"
+                );
+            }
             let app_cache = app.path().app_cache_dir()?;
             mo_tools::init_czkawka_paths(app_cache.clone(), app_cache);
             let thumbs = thumbnail::ThumbnailService::new(

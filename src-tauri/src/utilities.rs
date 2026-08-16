@@ -2,7 +2,7 @@
 //! schedule (FR-41 addendum scope). All destructive paths stay undoable or
 //! explicitly opt-in per ADR-16.
 
-use crate::commands::{api_err, AppStateInner};
+use crate::commands::{api_err, ensure_allowed, AppStateInner};
 use mo_domain::gateway::FilesystemGateway;
 use mo_domain::model::OrganizerError;
 use mo_domain::utilities::sanitize_filename;
@@ -12,9 +12,11 @@ use tauri::State;
 /// List convertible PNGs under a folder (recursive; no side effects).
 #[tauri::command]
 pub fn convert_preview(
-    _state: State<'_, Arc<AppStateInner>>,
+    state: State<'_, Arc<AppStateInner>>,
     source_tree: String,
 ) -> Result<serde_json::Value, serde_json::Value> {
+    ensure_allowed(&[source_tree.clone()], &state.settings.allowed_roots)
+        .map_err(|e| api_err(&e))?;
     let mut paths = Vec::new();
     let mut stack = vec![source_tree];
     while let Some(dir) = stack.pop() {
@@ -37,11 +39,12 @@ pub fn convert_preview(
 /// explicitly true (the legacy UI contract); otherwise siblings coexist.
 #[tauri::command]
 pub fn convert_run(
-    _state: State<'_, Arc<AppStateInner>>,
+    state: State<'_, Arc<AppStateInner>>,
     paths: Vec<String>,
     quality: Option<u8>,
     delete_originals: Option<bool>,
 ) -> Result<serde_json::Value, serde_json::Value> {
+    ensure_allowed(&paths, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
     let quality = quality.unwrap_or(90).clamp(1, 100);
     let delete = delete_originals.unwrap_or(false);
     let mut converted = 0usize;
@@ -105,10 +108,11 @@ pub fn convert_run(
 /// Preview renames per a sanitize style (#11).
 #[tauri::command]
 pub fn sanitize_preview(
-    _state: State<'_, Arc<AppStateInner>>,
+    state: State<'_, Arc<AppStateInner>>,
     roots: Vec<String>,
     style: String,
 ) -> Result<serde_json::Value, serde_json::Value> {
+    ensure_allowed(&roots, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
     let mut renames = Vec::new();
     let mut stack = roots;
     while let Some(dir) = stack.pop() {
@@ -140,9 +144,14 @@ pub fn sanitize_preview(
 /// reversible by re-running with the inverse style).
 #[tauri::command]
 pub fn sanitize_run(
-    _state: State<'_, Arc<AppStateInner>>,
+    state: State<'_, Arc<AppStateInner>>,
     renames: Vec<serde_json::Value>,
 ) -> Result<serde_json::Value, serde_json::Value> {
+    let sources: Vec<String> = renames
+        .iter()
+        .filter_map(|r| r.get("path").and_then(|v| v.as_str()).map(String::from))
+        .collect();
+    ensure_allowed(&sources, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
     let mut renamed = 0usize;
     let mut failed = 0usize;
     for r in &renames {
@@ -176,6 +185,7 @@ pub fn empty_dirs_run(
     state: State<'_, Arc<AppStateInner>>,
     dirs: Vec<String>,
 ) -> Result<serde_json::Value, serde_json::Value> {
+    ensure_allowed(&dirs, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
     let mut removed = 0usize;
     // Longest-path first so children vanish before parents.
     let mut sorted = dirs;
@@ -196,10 +206,13 @@ pub fn empty_dirs_run(
 /// Non-destructive EXIF strip into an output folder (FR-52).
 #[tauri::command]
 pub fn exif_remove(
-    _state: State<'_, Arc<AppStateInner>>,
+    state: State<'_, Arc<AppStateInner>>,
     roots: Vec<String>,
     output_dir: String,
 ) -> Result<serde_json::Value, serde_json::Value> {
+    let mut paths = roots.clone();
+    paths.push(output_dir.clone());
+    ensure_allowed(&paths, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
     let params = mo_tools::ToolParams {
         included_directories: roots,
         ..Default::default()

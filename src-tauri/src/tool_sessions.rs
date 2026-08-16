@@ -2,7 +2,7 @@
 //! results, rule-based selection, and undoable actions (ADR-16 golden rule —
 //! every mutation is an Operation batch through the same pipeline).
 
-use crate::commands::{api_err, AppStateInner};
+use crate::commands::{api_err, ensure_allowed, AppStateInner};
 use mo_domain::gateway::{Clock, MetadataReader};
 use mo_domain::item::{DuplicateGroup, Item};
 use mo_domain::model::*;
@@ -120,6 +120,10 @@ pub fn tool_scan(
             message: "at least one included directory is required".into(),
         }));
     }
+    let mut scope = params.included_directories.clone();
+    scope.extend(params.excluded_directories.iter().cloned());
+    scope.extend(params.reference_directories.iter().cloned());
+    ensure_allowed(&scope, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
     let ticket = uuid::Uuid::new_v4().to_string();
     let stop = Arc::new(AtomicBool::new(false));
     let session = Arc::new(ToolSession {
