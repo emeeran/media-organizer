@@ -2,7 +2,7 @@
 //! (FR-33/34/35, NFR-3).
 
 use crate::gateway::{Clock, FilesystemGateway, HistoryStore};
-use crate::model::{BatchRecord, OperationKind, OrganizerError};
+use crate::model::{BatchRecord, Operation, OperationKind, OrganizerError};
 
 /// The history surface undo needs. Unlike [`HistoryStore`] this carries no
 /// Sync bound: the app calls it while holding its store lock, where the
@@ -59,45 +59,66 @@ pub fn undo_batch(
         });
     };
 
-    // Apply inverses in reverse seq order with FR-35 safety checks.
+    // Apply inverses in reverse seq order with FR-35 safety checks. Atomicity:
+    // if any inverse fails mid-batch, the already-applied inverses are rolled
+    // forward again (their forward moves) so the batch is left exactly as it
+    // was — a failed undo must not strand a half-undone batch, which would
+    // brick every retry on "destination no longer exists".
     let mut ordered = batch.operations.clone();
     ordered.sort_by_key(|op| std::cmp::Reverse(op.seq));
-    for op in &ordered {
-        if op.kind == OperationKind::Keep {
-            continue;
-        }
-        let Some(destination) = op.destination.as_deref() else {
-            continue;
-        };
-        // FR-35: external-modification check on the current destination.
-        if !gateway.exists(destination) {
-            return Err(OrganizerError::ExternalModification {
-                message: "destination no longer exists".into(),
-            });
-        }
-        let current_fp = gateway.quick_fingerprint(destination);
-        let current_size = gateway.size(destination);
-        if op
-            .dest_size_at_exec
-            .map(|s| s != current_size)
-            .unwrap_or(false)
-            || op
-                .dest_fingerprint_at_exec
-                .as_deref()
-                .map(|f| f != current_fp)
+    let mut applied: Vec<&Operation> = Vec::new();
+    let result: Result<(), OrganizerError> = (|| {
+        for op in &ordered {
+            if op.kind == OperationKind::Keep {
+                continue;
+            }
+            let Some(destination) = op.destination.as_deref() else {
+                continue;
+            };
+            // FR-35: external-modification check on the current destination.
+            if !gateway.exists(destination) {
+                return Err(OrganizerError::ExternalModification {
+                    message: "destination no longer exists".into(),
+                });
+            }
+            let current_fp = gateway.quick_fingerprint(destination);
+            let current_size = gateway.size(destination);
+            if op
+                .dest_size_at_exec
+                .map(|s| s != current_size)
                 .unwrap_or(false)
-        {
-            return Err(OrganizerError::ExternalModification {
-                message: "destination changed since execute".into(),
-            });
+                || op
+                    .dest_fingerprint_at_exec
+                    .as_deref()
+                    .map(|f| f != current_fp)
+                    .unwrap_or(false)
+            {
+                return Err(OrganizerError::ExternalModification {
+                    message: "destination changed since execute".into(),
+                });
+            }
+            // NFR-3 / §8.6: original source path must still be free.
+            if gateway.exists(&op.source) {
+                return Err(OrganizerError::SourcePathOccupied {
+                    message: "original source path is occupied".into(),
+                });
+            }
+            gateway.mv(destination, &op.source)?;
+            applied.push(op);
         }
-        // NFR-3 / §8.6: original source path must still be free.
-        if gateway.exists(&op.source) {
-            return Err(OrganizerError::SourcePathOccupied {
-                message: "original source path is occupied".into(),
-            });
+        Ok(())
+    })();
+    if let Err(err) = result {
+        // Roll back the undo: re-apply the forward moves for inverses already
+        // taken, in forward seq order, best-effort (mirrors execute_batch's
+        // rollback posture). Sources were vacated moments ago by the inverse,
+        // so moving forward again is safe.
+        for done in applied.iter().rev() {
+            if let Some(d) = done.destination.as_deref() {
+                let _ = gateway.mv(&done.source, d);
+            }
         }
-        gateway.mv(destination, &op.source)?;
+        return Err(err);
     }
 
     let at = clock.now_utc_iso();
@@ -190,6 +211,47 @@ mod tests {
         };
         let err = undo_batch("b1", &store, &gw, &FixedClock, false).unwrap_err();
         assert_eq!(err.code(), "history_empty");
+    }
+
+    #[test]
+    fn mid_batch_undo_failure_rolls_back_the_undo() {
+        // Ops 1,2 move cleanly; undo processes them in reverse (2 first, then 1)
+        // and must fail on op 1 — which rolls the op-2 inverse back so the
+        // batch is exactly as before: retry works instead of bricking.
+        let ops = vec![
+            moved_op(1, "/s/a.jpg", "/d/a.jpg"),
+            moved_op(2, "/s/b.jpg", "/d/b.jpg"),
+        ];
+        let store = MemStore::with(executed_batch("b1", 1, ops.clone()));
+        // op 1's source is occupied → its inverse fails after op 2's applied.
+        let gw = MemGateway {
+            existing: Mutex::new(
+                [
+                    "/d/a.jpg".to_string(),
+                    "/d/b.jpg".to_string(),
+                    "/s/a.jpg".to_string(),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            ..MemGateway::new()
+        };
+        let err = undo_batch("ignored", &store, &gw, &FixedClock, false).unwrap_err();
+        assert_eq!(err.code(), "source_path_occupied");
+        // Rollback-of-undo: /d/b.jpg is back at its destination, source free.
+        assert!(gw.existing.lock().unwrap().contains("/d/b.jpg"));
+        assert!(!gw.existing.lock().unwrap().contains("/s/b.jpg"));
+        // Batch remains executed → retry is coherent.
+        assert_eq!(
+            store.get_batch("b1").unwrap().state,
+            crate::model::BatchState::Executed
+        );
+        // And the retry (blocker cleared) succeeds end-to-end.
+        gw.existing.lock().unwrap().remove("/s/a.jpg");
+        let undone = undo_batch("ignored", &store, &gw, &FixedClock, false).unwrap();
+        assert_eq!(undone.state, crate::model::BatchState::Undone);
+        assert!(gw.existing.lock().unwrap().contains("/s/a.jpg"));
+        assert!(gw.existing.lock().unwrap().contains("/s/b.jpg"));
     }
 
     #[test]
