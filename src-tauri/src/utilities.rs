@@ -15,8 +15,11 @@ pub fn convert_preview(
     state: State<'_, Arc<AppStateInner>>,
     source_tree: String,
 ) -> Result<serde_json::Value, serde_json::Value> {
-    ensure_allowed(&[source_tree.clone()], &state.settings.allowed_roots)
-        .map_err(|e| api_err(&e))?;
+    ensure_allowed(
+        std::slice::from_ref(&source_tree),
+        &state.settings.allowed_roots,
+    )
+    .map_err(|e| api_err(&e))?;
     let mut paths = Vec::new();
     let mut stack = vec![source_tree];
     while let Some(dir) = stack.pop() {

@@ -30,11 +30,11 @@ impl EventSink for TauriSink {
     }
 }
 
-pub(crate) fn api_err(e: &OrganizerError) -> serde_json::Value {
+pub fn api_err(e: &OrganizerError) -> serde_json::Value {
     serde_json::to_value(ApiError::from(e)).unwrap_or_default()
 }
 
-pub(crate) fn under_allowed_root(path: &Path, allowed_roots: &[String]) -> bool {
+pub fn under_allowed_root(path: &Path, allowed_roots: &[String]) -> bool {
     if allowed_roots.is_empty() {
         return true;
     }
@@ -43,7 +43,7 @@ pub(crate) fn under_allowed_root(path: &Path, allowed_roots: &[String]) -> bool 
         .any(|allowed| is_within(path, Path::new(allowed)))
 }
 
-fn validate_source_trees(
+pub fn validate_source_trees(
     config: &RunConfig,
     allowed_roots: &[String],
 ) -> Result<PathBuf, OrganizerError> {
@@ -878,16 +878,14 @@ pub fn get_thumbnail(
     size: Option<u32>,
 ) -> Result<Vec<u8>, serde_json::Value> {
     let _ = size; // service built with the configured size
-    ensure_allowed(&[path.clone()], &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
+    ensure_allowed(std::slice::from_ref(&path), &state.settings.allowed_roots)
+        .map_err(|e| api_err(&e))?;
     state.thumbnails.thumbnail(&path).map_err(|e| api_err(&e))
 }
 
 /// Validate that every path is under an allowed root (ADR-15). Used by every
 /// command that touches the filesystem.
-pub(crate) fn ensure_allowed(
-    paths: &[String],
-    allowed_roots: &[String],
-) -> Result<(), OrganizerError> {
+pub fn ensure_allowed(paths: &[String], allowed_roots: &[String]) -> Result<(), OrganizerError> {
     for p in paths {
         if !under_allowed_root(Path::new(p), allowed_roots) {
             return Err(OrganizerError::PathNotAllowed {

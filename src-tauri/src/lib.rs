@@ -1,6 +1,13 @@
 //! Media Organizer desktop app — native Rust backend (no sidecar).
 //! All logic runs in-process via #[tauri::command] + events (ADR-11).
 mod commands;
+
+/// Validation units re-exported for the command-layer integration tests.
+pub mod commands_test {
+    pub use crate::commands::{api_err, ensure_allowed, under_allowed_root, validate_source_trees};
+    pub use mo_domain::model::{OrganizerError, RunConfig};
+    pub use std::path::Path;
+}
 mod settings;
 mod thumbnail;
 mod tool_sessions;
