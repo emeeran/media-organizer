@@ -469,7 +469,10 @@ pub fn tool_act_quarantine(
         sidecar_relocation: false,
         ..RunConfig::default()
     };
-    let _guard = state.store.lock().unwrap();
+    // No store lock here: plan/validate never touch the store, and both
+    // with_store below and pipeline_like_execute take it themselves — locking
+    // here would re-enter the same Mutex and deadlock (std Mutex isn't
+    // reentrant).
     let operations = mo_domain::disposition::plan_operations(
         &items,
         std::slice::from_ref(&selected_group),
