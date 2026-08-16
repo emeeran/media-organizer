@@ -219,11 +219,10 @@ fn run_tool(
             mo_tools::files_scans::scan_similar_videos(params, stop, None)?.groups,
             vec![],
         ),
-        SameMusic => {
-            return Err(OrganizerError::UnsupportedFormat {
-                message: "same-music arrives with the M7 tools batch".into(),
-            })
-        }
+        SameMusic => (
+            mo_tools::files_scans::scan_same_music(params, stop, None)?.groups,
+            vec![],
+        ),
         EmptyFolders => (vec![], mo_tools::scan_empty_folders(params, stop, None)?),
         EmptyFiles => (vec![], mo_tools::scan_empty_files(params, stop, None)?),
         TemporaryFiles => (vec![], mo_tools::scan_temporary_files(params, stop, None)?),

@@ -4,6 +4,7 @@ mod commands;
 mod settings;
 mod thumbnail;
 mod tool_sessions;
+mod utilities;
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -81,6 +82,14 @@ pub fn run() {
             tool_sessions::tool_toggle_select,
             tool_sessions::tool_act_quarantine,
             tool_sessions::tool_discard,
+            utilities::convert_preview,
+            utilities::convert_run,
+            utilities::sanitize_preview,
+            utilities::sanitize_run,
+            utilities::empty_dirs_run,
+            utilities::exif_remove,
+            utilities::get_schedule,
+            utilities::put_schedule,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

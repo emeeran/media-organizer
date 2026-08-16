@@ -140,6 +140,8 @@ export interface HealthReport {
   scanned: number;
   zero_byte: string[];
   unreadable: string[];
+  invalid_symlinks: string[];
+  bad_extensions: { path: string; size_bytes: number }[];
 }
 export interface SanitizePreview {
   count: number;
@@ -151,23 +153,49 @@ export interface ScheduleConfig {
   preset_name: string;
 }
 
-const m7 = (what: string): Promise<never> =>
-  Promise.reject({ code: "not_ported", message: `${what} arrives with the M7 tools batch` });
+export const convertPreview = (sourceTree: string): Promise<ConvertPreview> =>
+  call<ConvertPreview>("convert_preview", { sourceTree });
 
-export const convertPreview = (_sourceTree: string): Promise<ConvertPreview> => m7("convert_preview");
-export const convertRun = (_paths: string[], _quality = 90): Promise<ConvertRunSummary> => m7("convert_run");
-export const emptyDirsPreview = (_roots: string[]): Promise<EmptyDirsPreview> => m7("empty_dirs_preview");
-export const emptyDirsRun = (_dirs: string[]): Promise<{ removed: number }> => m7("empty_dirs_run");
-export const healthCheck = (_roots: string[]): Promise<HealthReport> => m7("health_check");
+export const convertRun = (
+  paths: string[],
+  quality = 90,
+): Promise<ConvertRunSummary> =>
+  call<ConvertRunSummary>("convert_run", { paths, quality });
+
+export const emptyDirsPreview = (roots: string[]): Promise<EmptyDirsPreview> =>
+  call<EmptyDirsPreview>("empty_dirs_preview", { roots });
+
+export const emptyDirsRun = (dirs: string[]): Promise<{ removed: number }> =>
+  call<{ removed: number }>("empty_dirs_run", { dirs });
+
+export const healthCheck = (roots: string[]): Promise<HealthReport> =>
+  call<HealthReport>("health_check", { roots });
+
 export const sanitizePreview = (
-  _roots: string[],
-  _style: "lowercase" | "title_case" | "spaces_to_underscores",
-): Promise<SanitizePreview> => m7("sanitize_preview");
+  roots: string[],
+  style: "lowercase" | "title_case" | "spaces_to_underscores",
+): Promise<SanitizePreview> =>
+  call<SanitizePreview>("sanitize_preview", { roots, style });
+
 export const sanitizeRun = (
-  _renames: { path: string; new_name: string }[],
-): Promise<{ renamed: number; failed: number }> => m7("sanitize_run");
-export const getSchedule = (): Promise<ScheduleConfig> => m7("get_schedule");
-export const putSchedule = (_cfg: ScheduleConfig): Promise<ScheduleConfig> => m7("put_schedule");
+  renames: { path: string; new_name: string }[],
+): Promise<{ renamed: number; failed: number }> =>
+  call<{ renamed: number; failed: number }>("sanitize_run", { renames });
+
+export const exifRemove = (
+  roots: string[],
+  outputDir: string,
+): Promise<{ written: number; paths: string[] }> =>
+  call<{ written: number; paths: string[] }>("exif_remove", {
+    roots,
+    outputDir,
+  });
+
+export const getSchedule = (): Promise<ScheduleConfig> =>
+  call<ScheduleConfig>("get_schedule");
+
+export const putSchedule = (config: ScheduleConfig): Promise<ScheduleConfig> =>
+  call<ScheduleConfig>("put_schedule", { config });
 
 export interface Preset {
   name: string;
