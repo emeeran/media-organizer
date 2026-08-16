@@ -71,13 +71,13 @@ fn exif_remover_writes_copies_and_keeps_originals() {
 
     let out = dir.join("cleaned");
     let written = exif_remover_non_destructive(
-        &params(&dir.join("in.jpg").parent().unwrap()),
+        &params(dir.join("in.jpg").parent().unwrap()),
         &out,
         &stop(),
     )
     .unwrap();
     assert_eq!(written.len(), 1);
-    let copy = std::fs::read(&out.join("in.jpg")).unwrap();
+    let copy = std::fs::read(out.join("in.jpg")).unwrap();
     assert!(!copy.is_empty());
     // FR-52: original untouched
     assert_eq!(

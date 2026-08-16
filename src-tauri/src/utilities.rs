@@ -181,14 +181,11 @@ pub fn empty_dirs_run(
     let mut sorted = dirs;
     sorted.sort_by_key(|d| std::cmp::Reverse(d.len()));
     for d in sorted {
-        if state.gateway.exists(&d)
-            && std::fs::read_dir(&d)
-                .map(|mut rd| rd.next().is_none())
-                .unwrap_or(false)
-        {
-            if std::fs::remove_dir(&d).is_ok() {
-                removed += 1;
-            }
+        let is_empty = |p: &str| {
+            std::fs::read_dir(p).map(|mut rd| rd.next().is_none()).unwrap_or(false)
+        };
+        if state.gateway.exists(&d) && is_empty(&d) && std::fs::remove_dir(&d).is_ok() {
+            removed += 1;
         }
     }
     Ok(serde_json::json!({ "removed": removed }))
@@ -258,20 +255,4 @@ pub fn put_schedule(
         .with_store(|s| s.set_app_state(SCHEDULE_KEY, &serde_json::to_value(&config).unwrap()))
         .map_err(|e: OrganizerError| api_err(&e))?;
     Ok(config)
-}
-
-#[tauri::command]
-pub fn tool_scan_music(
-    _state: State<'_, Arc<AppStateInner>>,
-    roots: Vec<String>,
-) -> Result<serde_json::Value, serde_json::Value> {
-    let params = mo_tools::ToolParams {
-        included_directories: roots,
-        minimal_file_size: 1,
-        ..Default::default()
-    };
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let results =
-        mo_tools::files_scans::scan_same_music(&params, &stop, None).map_err(|e| api_err(&e))?;
-    Ok(serde_json::json!({ "groups": results.groups.len() }))
 }
