@@ -1,5 +1,5 @@
-// Media Organizer desktop app — native Rust backend (no sidecar).
-// All logic runs in-process via #[tauri::command] + events (ADR-11).
+//! Media Organizer desktop app — native Rust backend (no sidecar).
+//! All logic runs in-process via #[tauri::command] + events (ADR-11).
 mod commands;
 mod settings;
 mod thumbnail;

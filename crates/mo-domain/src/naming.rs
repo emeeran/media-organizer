@@ -56,31 +56,7 @@ pub fn resolve_collision(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::OrganizerError;
-
-    struct MemGateway {
-        existing: HashSet<String>,
-    }
-    impl FilesystemGateway for MemGateway {
-        fn mv(&self, _s: &str, _d: &str) -> Result<(), OrganizerError> {
-            Ok(())
-        }
-        fn exists(&self, path: &str) -> bool {
-            self.existing.contains(path)
-        }
-        fn size(&self, _p: &str) -> u64 {
-            0
-        }
-        fn quick_fingerprint(&self, _p: &str) -> String {
-            String::new()
-        }
-        fn list_dir(&self, _p: &str) -> Vec<String> {
-            vec![]
-        }
-        fn walk(&self, _r: &str) -> Vec<(String, Vec<String>)> {
-            vec![]
-        }
-    }
+    use crate::test_support::MemGateway;
 
     #[test]
     fn split() {
@@ -92,9 +68,7 @@ mod tests {
 
     #[test]
     fn collision_appends_counter_before_ext() {
-        let gw = MemGateway {
-            existing: HashSet::new(),
-        };
+        let gw = MemGateway::new();
         let mut used = HashSet::new();
         let name = resolve_collision("a", "jpg", Path::new("/q"), &mut used, &gw);
         assert_eq!(name, "a.jpg");
@@ -106,9 +80,8 @@ mod tests {
 
     #[test]
     fn collision_respects_on_disk_existing() {
-        let gw = MemGateway {
-            existing: HashSet::from(["/q/a.jpg".into()]),
-        };
+        let gw = MemGateway::new();
+        gw.existing.lock().unwrap().insert("/q/a.jpg".into());
         let mut used = HashSet::new();
         let name = resolve_collision("a", "jpg", Path::new("/q"), &mut used, &gw);
         assert_eq!(name, "a (2).jpg");
@@ -116,9 +89,7 @@ mod tests {
 
     #[test]
     fn collision_case_folded() {
-        let gw = MemGateway {
-            existing: HashSet::new(),
-        };
+        let gw = MemGateway::new();
         let mut used = HashSet::new();
         let name = resolve_collision("A", "jpg", Path::new("/q"), &mut used, &gw);
         assert_eq!(name, "A.jpg");

@@ -356,8 +356,8 @@ pub fn find_sidecars(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{MediaKind, OrganizerError};
-    use std::sync::Mutex;
+    use crate::model::MediaKind;
+    use crate::test_support::MemGateway;
 
     struct NullGeocoder;
     impl Geocoder for NullGeocoder {
@@ -370,41 +370,6 @@ mod tests {
                 region: Some("Texas".into()),
                 country: Some("US".into()),
             })
-        }
-    }
-
-    struct MemGateway {
-        existing: Mutex<HashSet<String>>,
-        dirs: HashMap<String, Vec<String>>,
-    }
-    impl MemGateway {
-        fn new() -> Self {
-            Self {
-                existing: Mutex::new(HashSet::new()),
-                dirs: HashMap::new(),
-            }
-        }
-    }
-    impl FilesystemGateway for MemGateway {
-        fn mv(&self, s: &str, d: &str) -> Result<(), OrganizerError> {
-            self.existing.lock().unwrap().remove(s);
-            self.existing.lock().unwrap().insert(d.to_string());
-            Ok(())
-        }
-        fn exists(&self, p: &str) -> bool {
-            self.existing.lock().unwrap().contains(p)
-        }
-        fn size(&self, _p: &str) -> u64 {
-            1
-        }
-        fn quick_fingerprint(&self, p: &str) -> String {
-            format!("fp:{p}")
-        }
-        fn list_dir(&self, p: &str) -> Vec<String> {
-            self.dirs.get(p).cloned().unwrap_or_default()
-        }
-        fn walk(&self, _r: &str) -> Vec<(String, Vec<String>)> {
-            vec![]
         }
     }
 
@@ -499,16 +464,15 @@ mod tests {
 
     #[test]
     fn sidecars_follow_dupes() {
-        let mut gw = MemGateway::new();
-        gw.dirs.insert(
-            "/src".into(),
+        let gw = MemGateway::with_dirs(HashMap::from([(
+            "/src".to_string(),
             vec![
                 "a.jpg".into(),
                 "a.xmp".into(),
                 "b.jpg".into(),
                 "b.xmp".into(),
             ],
-        );
+        )]));
         let items = vec![item("/src/a.jpg"), item("/src/b.jpg")];
         let groups = vec![group("g1", &["/src/a.jpg", "/src/b.jpg"])];
         let config = RunConfig::default();

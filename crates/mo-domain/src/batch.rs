@@ -198,7 +198,7 @@ pub fn execute_batch_atomic<F: FnMut(u64, u64)>(
 mod tests {
     use super::*;
     use crate::model::MediaKind;
-    use std::sync::Mutex;
+    use crate::test_support::MemGateway;
 
     fn move_op(seq: u64, source: &str, dest: &str) -> Operation {
         Operation {
@@ -215,47 +215,6 @@ mod tests {
             inverse_destination: Some(source.into()),
             dest_size_at_exec: None,
             dest_fingerprint_at_exec: None,
-        }
-    }
-
-    struct MemGateway {
-        existing: Mutex<HashSet<String>>,
-        fail_on: Option<String>,
-        moves: Mutex<Vec<(String, String)>>,
-    }
-    impl MemGateway {
-        fn new() -> Self {
-            Self {
-                existing: Mutex::new(HashSet::new()),
-                fail_on: None,
-                moves: Mutex::new(vec![]),
-            }
-        }
-    }
-    impl FilesystemGateway for MemGateway {
-        fn mv(&self, s: &str, d: &str) -> Result<(), OrganizerError> {
-            if self.fail_on.as_deref() == Some(s) {
-                return Err(OrganizerError::DestinationOccupied { message: d.into() });
-            }
-            self.existing.lock().unwrap().remove(s);
-            self.existing.lock().unwrap().insert(d.to_string());
-            self.moves.lock().unwrap().push((s.into(), d.into()));
-            Ok(())
-        }
-        fn exists(&self, p: &str) -> bool {
-            self.existing.lock().unwrap().contains(p)
-        }
-        fn size(&self, _p: &str) -> u64 {
-            7
-        }
-        fn quick_fingerprint(&self, p: &str) -> String {
-            format!("fp:{p}")
-        }
-        fn list_dir(&self, _p: &str) -> Vec<String> {
-            vec![]
-        }
-        fn walk(&self, _r: &str) -> Vec<(String, Vec<String>)> {
-            vec![]
         }
     }
 
@@ -342,10 +301,12 @@ mod tests {
 
     #[test]
     fn execute_rolls_back_on_failure() {
-        let mut gw = MemGateway::new();
+        let gw = MemGateway {
+            fail_on: Some("/s/b.jpg".into()),
+            ..MemGateway::new()
+        };
         gw.existing.lock().unwrap().insert("/s/a.jpg".to_string());
         gw.existing.lock().unwrap().insert("/s/b.jpg".to_string());
-        gw.fail_on = Some("/s/b.jpg".into());
         let ops = vec![
             move_op(1, "/s/a.jpg", "/d/a.jpg"),
             move_op(2, "/s/b.jpg", "/d/b.jpg"),

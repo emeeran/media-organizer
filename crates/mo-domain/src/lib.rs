@@ -11,6 +11,7 @@ pub mod model;
 pub mod naming;
 pub mod organize;
 pub mod selection;
+pub mod test_support;
 pub mod undo;
 pub mod utilities;
 

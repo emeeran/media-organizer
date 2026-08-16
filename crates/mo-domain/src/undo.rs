@@ -113,92 +113,8 @@ pub fn undo_batch(
 mod tests {
     use super::*;
     use crate::model::{MediaKind, Operation};
+    use crate::test_support::{FixedClock, MemGateway, MemStore};
     use std::sync::Mutex;
-
-    struct MemStore {
-        batches: Mutex<Vec<BatchRecord>>,
-    }
-    impl MemStore {
-        fn with(b: BatchRecord) -> Self {
-            Self {
-                batches: Mutex::new(vec![b]),
-            }
-        }
-    }
-    impl HistoryStore for MemStore {
-        fn append_batch(&self, _b: &BatchRecord) -> Result<(), OrganizerError> {
-            unimplemented!()
-        }
-        fn latest_executed_batch_id(&self) -> Option<String> {
-            self.batches
-                .lock()
-                .unwrap()
-                .iter()
-                .rev()
-                .find(|b| b.state == crate::model::BatchState::Executed)
-                .map(|b| b.batch_id.clone())
-        }
-        fn mark_undone(&self, id: &str, _at: &str) -> Result<(), OrganizerError> {
-            for b in self.batches.lock().unwrap().iter_mut() {
-                if b.batch_id == id {
-                    b.state = crate::model::BatchState::Undone;
-                }
-            }
-            Ok(())
-        }
-        fn get(&self, id: &str) -> Option<BatchRecord> {
-            self.batches
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|b| b.batch_id == id)
-                .cloned()
-        }
-        fn list(
-            &self,
-            _l: usize,
-            _o: usize,
-            _s: Option<crate::model::BatchState>,
-        ) -> Vec<BatchRecord> {
-            vec![]
-        }
-        fn total(&self, _s: Option<crate::model::BatchState>) -> usize {
-            0
-        }
-    }
-
-    struct MemGateway {
-        files: Mutex<std::collections::HashSet<String>>,
-    }
-    impl FilesystemGateway for MemGateway {
-        fn mv(&self, s: &str, d: &str) -> Result<(), OrganizerError> {
-            self.files.lock().unwrap().remove(s);
-            self.files.lock().unwrap().insert(d.to_string());
-            Ok(())
-        }
-        fn exists(&self, p: &str) -> bool {
-            self.files.lock().unwrap().contains(p)
-        }
-        fn size(&self, _p: &str) -> u64 {
-            1
-        }
-        fn quick_fingerprint(&self, p: &str) -> String {
-            format!("fp:{p}")
-        }
-        fn list_dir(&self, _p: &str) -> Vec<String> {
-            vec![]
-        }
-        fn walk(&self, _r: &str) -> Vec<(String, Vec<String>)> {
-            vec![]
-        }
-    }
-
-    struct FixedClock;
-    impl Clock for FixedClock {
-        fn now_utc_iso(&self) -> String {
-            "2026-08-16T00:00:00Z".into()
-        }
-    }
 
     fn executed_batch(id: &str, seq: u64, ops: Vec<Operation>) -> BatchRecord {
         BatchRecord {
@@ -226,7 +142,7 @@ mod tests {
             inverse_kind: OperationKind::Move,
             inverse_source: Some(dest.into()),
             inverse_destination: Some(source.into()),
-            dest_size_at_exec: Some(1),
+            dest_size_at_exec: Some(7),
             dest_fingerprint_at_exec: Some(format!("fp:{dest}")),
         }
     }
@@ -239,12 +155,13 @@ mod tests {
         ];
         let store = MemStore::with(executed_batch("b1", 1, ops));
         let gw = MemGateway {
-            files: Mutex::new(["/d/a.jpg".into(), "/d/b.jpg".into()].into_iter().collect()),
+            existing: Mutex::new(["/d/a.jpg".into(), "/d/b.jpg".into()].into_iter().collect()),
+            ..MemGateway::new()
         };
         let undone = undo_batch("ignored", &store, &gw, &FixedClock, false).unwrap();
         assert_eq!(undone.state, crate::model::BatchState::Undone);
-        assert!(gw.files.lock().unwrap().contains("/s/a.jpg"));
-        assert!(gw.files.lock().unwrap().contains("/s/b.jpg"));
+        assert!(gw.existing.lock().unwrap().contains("/s/a.jpg"));
+        assert!(gw.existing.lock().unwrap().contains("/s/b.jpg"));
     }
 
     #[test]
@@ -255,7 +172,8 @@ mod tests {
             vec![moved_op(1, "/s/a.jpg", "/d/a.jpg")],
         ));
         let gw = MemGateway {
-            files: Mutex::new(["/d/a.jpg".into()].into_iter().collect()),
+            existing: Mutex::new(["/d/a.jpg".into()].into_iter().collect()),
+            ..MemGateway::new()
         };
         let err = undo_batch("b0", &store, &gw, &FixedClock, true).unwrap_err();
         assert_eq!(err.code(), "lifo_violation");
@@ -267,7 +185,8 @@ mod tests {
         b.state = crate::model::BatchState::Undone;
         let store = MemStore::with(b);
         let gw = MemGateway {
-            files: Mutex::new(Default::default()),
+            existing: Mutex::new(Default::default()),
+            ..MemGateway::new()
         };
         let err = undo_batch("b1", &store, &gw, &FixedClock, false).unwrap_err();
         assert_eq!(err.code(), "history_empty");
@@ -281,7 +200,8 @@ mod tests {
         op.dest_fingerprint_at_exec = Some("fp:STALE".into());
         let store = MemStore::with(executed_batch("b1", 1, vec![op]));
         let gw = MemGateway {
-            files: Mutex::new(["/d/a.jpg".into()].into_iter().collect()),
+            existing: Mutex::new(["/d/a.jpg".into()].into_iter().collect()),
+            ..MemGateway::new()
         };
         let err = undo_batch("b1", &store, &gw, &FixedClock, false).unwrap_err();
         assert_eq!(err.code(), "external_modification");
@@ -292,7 +212,8 @@ mod tests {
         let op = moved_op(1, "/s/a.jpg", "/d/a.jpg");
         let store = MemStore::with(executed_batch("b1", 1, vec![op]));
         let gw = MemGateway {
-            files: Mutex::new(["/d/a.jpg".into(), "/s/a.jpg".into()].into_iter().collect()),
+            existing: Mutex::new(["/d/a.jpg".into(), "/s/a.jpg".into()].into_iter().collect()),
+            ..MemGateway::new()
         };
         let err = undo_batch("b1", &store, &gw, &FixedClock, false).unwrap_err();
         assert_eq!(err.code(), "source_path_occupied");

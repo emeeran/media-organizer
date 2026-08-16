@@ -21,7 +21,7 @@ export default function HistoryView() {
       <button onClick={() => setOpen((o) => !o)}>{open ? "Hide" : "Show"} history</button>
       {open &&
         (error ? (
-          <p className="error">{error}</p>
+          <p className="error">⚠ {error}</p>
         ) : batches === null ? (
           <p className="muted">Loading…</p>
         ) : batches.length === 0 ? (

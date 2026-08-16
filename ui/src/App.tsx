@@ -2,14 +2,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   confirmRun,
   createRun,
+  discardCheckpoint,
   discardRun,
   getRun,
   isBackendReady,
-  streamRun,
-  undoLast,
   listResumable,
+  onToolState,
   resumeRun,
-  discardCheckpoint,
+  streamRun,
+  toolActQuarantine,
+  toolResults,
+  toolScan,
+  toolSelectionApply,
+  toolStop,
+  toolToggleSelect,
+  undoLast,
 } from "./api";
 import type {
   ApiError,
@@ -33,17 +40,9 @@ import ProgressHeader from "./components/layout/ProgressHeader";
 import EntryBar, { type SelectionRule } from "./components/layout/EntryBar";
 import PathConfigPanel, { type PathConfig as PathConfigT, EMPTY_PATH_CONFIG } from "./components/paths/PathConfigPanel";
 import FlatResults from "./components/results/FlatResults";
-import GroupedResults from "./components/results/GroupedResults";
 import { SessionProvider, useSession } from "./state/SessionContext";
-import {
-  toolScan,
-  toolStop,
-  toolResults,
-  toolSelectionApply,
-  toolToggleSelect,
-  toolActQuarantine,
-  onToolState,
-} from "./api";
+import GroupedResults from "./components/results/GroupedResults";
+
 
 type Phase = "idle" | "running" | "previewed" | "executing" | "executed" | "failed";
 type View = ToolKey;
