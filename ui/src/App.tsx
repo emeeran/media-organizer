@@ -8,13 +8,15 @@ import {
   isBackendReady,
   listResumable,
   onToolState,
+  onProgress,
+  opCancel,
+  toolStop,
   resumeRun,
   streamRun,
   toolActQuarantine,
   toolResults,
   toolScan,
   toolSelectionApply,
-  toolStop,
   toolToggleSelect,
   undoLast,
 } from "./api";
@@ -165,8 +167,66 @@ function AppInner() {
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
 
-  // ---- Standalone tool sessions (czkawka-style) ---- //
   const session = useSession();
+  // ---- Live operation progress (scans + utility ops) + cancel ---- //
+  const [opProgress, setOpProgress] = useState<{
+    opId: string;
+    label: string;
+    stage?: string;
+    current: number;
+    total: number | null;
+  } | null>(null);
+  const [runningOpId, setRunningOpId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let un: (() => void) | null = null;
+    let dead = false;
+    onProgress({
+      onTool: (p) => {
+        if (!session.ticket || p.op_id !== session.ticket) return;
+        setOpProgress({
+          opId: p.op_id,
+          label: p.label,
+          stage: p.stage,
+          current: p.current,
+          total: p.total ?? null,
+        });
+      },
+      onOp: (p) => {
+        setRunningOpId(p.op_id);
+        setOpProgress({
+          opId: p.op_id,
+          label: p.label,
+          current: p.current,
+          total: p.total,
+        });
+      },
+      onOpDone: (d) => {
+        setRunningOpId((cur) => (cur === d.op_id ? null : cur));
+        setOpProgress((cur) => (cur?.opId === d.op_id ? null : cur));
+      },
+    }).then((u) => {
+      if (dead) u();
+      else un = u;
+    });
+    return () => {
+      dead = true;
+      un?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.ticket]);
+
+  const cancelRunningOp = async () => {
+    if (session.ticket && session.running) {
+      await toolStop(session.ticket);
+    } else if (runningOpId) {
+      await opCancel(runningOpId);
+    } else {
+      await handleCancel();
+    }
+  };
+
+  // ---- Standalone tool sessions (czkawka-style) ---- //
   const [pathConfig, setPathConfig] = useState<PathConfigT>(EMPTY_PATH_CONFIG);
   const isStandaloneTool = !["duplicates", "organize", "settings", "history"].includes(view);
   const toolId: import("./api").ToolId = view as import("./api").ToolId;
@@ -573,12 +633,12 @@ function AppInner() {
       <main className="content">
         <ProgressHeader
           progress={progress}
+          op={opProgress}
           startedAt={runStartRef.current}
-          onStop={() => {
-            if (session?.ticket) void toolStop(session.ticket);
-            else void handleCancel();
-          }}
-          running={busy || (session?.running ?? false)}
+          onStop={() => void cancelRunningOp()}
+          running={
+            busy || (session?.running ?? false) || runningOpId !== null
+          }
         />
         {resumable !== null && resumable.length > 0 && (
           <div className="resume-banner">

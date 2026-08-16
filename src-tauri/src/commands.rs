@@ -141,12 +141,16 @@ async fn drive_run(
                 sensitivity: Some(config.sensitivity),
                 ..Default::default()
             };
-            let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let exact =
-                match mo_tools::duplicates::scan_exact_duplicates(&tool_params, &stop_flag, None) {
-                    Ok(r) => r,
-                    Err(e) => return finalize_failed(&app, &snap, &e, &guard),
-                };
+            let stop_flag = snap.stop_flag();
+            let progress_tx = crate::progress_bridge::spawn_bridge(&app, &snap.run_id, "dedupe");
+            let exact = match mo_tools::duplicates::scan_exact_duplicates(
+                &tool_params,
+                &stop_flag,
+                Some(&progress_tx),
+            ) {
+                Ok(r) => r,
+                Err(e) => return finalize_failed(&app, &snap, &e, &guard),
+            };
             let mut all_groups = exact.groups.clone();
             snap.emit(
                 RunStateLite::Detecting,
@@ -159,7 +163,7 @@ async fn drive_run(
                 &tool_params,
                 config.sensitivity,
                 &stop_flag,
-                None,
+                Some(&progress_tx),
             ) {
                 Ok(r) => r,
                 Err(e) => return finalize_failed(&app, &snap, &e, &guard),
@@ -190,11 +194,14 @@ async fn drive_run(
                 "detecting similar videos",
                 &sink,
             );
-            let vids =
-                match mo_tools::files_scans::scan_similar_videos(&tool_params, &stop_flag, None) {
-                    Ok(r) => r,
-                    Err(e) => return finalize_failed(&app, &snap, &e, &guard),
-                };
+            let vids = match mo_tools::files_scans::scan_similar_videos(
+                &tool_params,
+                &stop_flag,
+                Some(&progress_tx),
+            ) {
+                Ok(r) => r,
+                Err(e) => return finalize_failed(&app, &snap, &e, &guard),
+            };
             all_groups.extend(vids.groups);
             all_groups.sort_by(|a, b| a.members[0].path.cmp(&b.members[0].path));
             // Enrich members with EXIF metadata for keeper election + UI.
@@ -309,6 +316,7 @@ pub struct AppStateInner {
     pub clock: ClockImpl,
     pub runs: RunManager,
     pub tools: crate::tool_sessions::ToolRegistry,
+    pub ops: crate::progress_bridge::OpRegistry,
 }
 
 impl AppStateInner {

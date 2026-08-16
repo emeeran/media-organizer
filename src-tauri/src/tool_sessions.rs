@@ -140,12 +140,15 @@ pub fn tool_scan(
         serde_json::json!({"ticket": ticket, "state": "running"}),
     );
 
-    // Scans run on a blocking thread (czkawka blocks on rayon, ADR-11).
+    // Scans run on a blocking thread (czkawka blocks on rayon, ADR-11). The
+    // progress bridge converts czkawka's channel updates into rate-limited
+    // tool://progress events until the sender drops at scan end.
     let inner: Arc<AppStateInner> = state.inner().clone();
     let tool_params = to_tool_params(&params);
     let ticket_task = ticket.clone();
+    let progress_tx = crate::progress_bridge::spawn_bridge(&app, &ticket, "scan");
     std::thread::spawn(move || {
-        let result = run_tool(&inner, tool, &tool_params, &stop);
+        let result = run_tool(&inner, tool, &tool_params, &stop, Some(&progress_tx));
         let mut s = session.state.lock().unwrap();
         match result {
             Ok((groups, flats)) => {
@@ -186,21 +189,24 @@ pub fn tool_scan(
     Ok(serde_json::json!({ "ticket": ticket }))
 }
 
+type ProgressSender = crossbeam_channel::Sender<czkawka_core::common::progress_data::ProgressData>;
+
 fn run_tool(
     inner: &Arc<AppStateInner>,
     tool: ToolId,
     params: &ToolParams,
     stop: &Arc<AtomicBool>,
+    progress: Option<&ProgressSender>,
 ) -> Result<(Vec<DuplicateGroup>, Vec<mo_tools::FlatEntry>), OrganizerError> {
     use ToolId::*;
     let (mut groups, flats) = match tool {
         Duplicates => {
-            let exact = mo_tools::duplicates::scan_exact_duplicates(params, stop, None)?;
+            let exact = mo_tools::duplicates::scan_exact_duplicates(params, stop, progress)?;
             let similar = mo_tools::duplicates::scan_similar_images(
                 params,
                 params.sensitivity.unwrap_or(Sensitivity::Balanced),
                 stop,
-                None,
+                progress,
             )?;
             // Exact groups win: perceptual groups whose members are already
             // claimed are dropped / trimmed (one file, one group, one move).
@@ -226,26 +232,38 @@ fn run_tool(
                 params,
                 params.sensitivity.unwrap_or(Sensitivity::Balanced),
                 stop,
-                None,
+                progress,
             )?
             .groups,
             vec![],
         ),
         SimilarVideos => (
-            mo_tools::files_scans::scan_similar_videos(params, stop, None)?.groups,
+            mo_tools::files_scans::scan_similar_videos(params, stop, progress)?.groups,
             vec![],
         ),
         SameMusic => (
-            mo_tools::files_scans::scan_same_music(params, stop, None)?.groups,
+            mo_tools::files_scans::scan_same_music(params, stop, progress)?.groups,
             vec![],
         ),
-        EmptyFolders => (vec![], mo_tools::scan_empty_folders(params, stop, None)?),
-        EmptyFiles => (vec![], mo_tools::scan_empty_files(params, stop, None)?),
-        TemporaryFiles => (vec![], mo_tools::scan_temporary_files(params, stop, None)?),
-        InvalidSymlinks => (vec![], mo_tools::scan_invalid_symlinks(params, stop, None)?),
-        BrokenFiles => (vec![], mo_tools::scan_broken_files(params, stop, None)?),
-        BadExtensions | BadNames => (vec![], mo_tools::scan_bad_extensions(params, stop, None)?),
-        BigFiles => (vec![], mo_tools::scan_big_files(params, stop, None)?),
+        EmptyFolders => (
+            vec![],
+            mo_tools::scan_empty_folders(params, stop, progress)?,
+        ),
+        EmptyFiles => (vec![], mo_tools::scan_empty_files(params, stop, progress)?),
+        TemporaryFiles => (
+            vec![],
+            mo_tools::scan_temporary_files(params, stop, progress)?,
+        ),
+        InvalidSymlinks => (
+            vec![],
+            mo_tools::scan_invalid_symlinks(params, stop, progress)?,
+        ),
+        BrokenFiles => (vec![], mo_tools::scan_broken_files(params, stop, progress)?),
+        BadExtensions | BadNames => (
+            vec![],
+            mo_tools::scan_bad_extensions(params, stop, progress)?,
+        ),
+        BigFiles => (vec![], mo_tools::scan_big_files(params, stop, progress)?),
     };
     // EXIF-enrich grouped members (keeper election uses capture dates).
     for g in &mut groups {

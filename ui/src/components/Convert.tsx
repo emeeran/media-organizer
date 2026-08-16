@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { convertPreview, convertRun, type ConvertRunSummary } from "../api";
+import { convertPreview, convertRun, awaitOpDone } from "../api";
 import type { ApiError } from "../types";
 import { basename } from "../format";
 
@@ -17,7 +17,11 @@ export default function Convert({ defaultSource, disabled = false }: Props) {
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [running, setRunning] = useState(false);
-  const [summary, setSummary] = useState<ConvertRunSummary | null>(null);
+  const [summary, setSummary] = useState<{
+    converted: number;
+    failed: number;
+    results: { source: string; jpg?: string; error?: string }[];
+  } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const doPreview = async () => {
@@ -42,7 +46,13 @@ export default function Convert({ defaultSource, disabled = false }: Props) {
     setRunning(true);
     setErr(null);
     try {
-      setSummary(await convertRun(previewPaths));
+      const started = await convertRun(previewPaths);
+      const summary = (await awaitOpDone(started.op_id)) as {
+        converted: number;
+        failed: number;
+        results: { source: string; jpg?: string; error?: string }[];
+      };
+      setSummary(summary);
       setPreviewPaths(null);
     } catch (e) {
       setErr((e as ApiError).message);

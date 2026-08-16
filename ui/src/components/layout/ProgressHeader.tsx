@@ -17,18 +17,48 @@ function fmtEta(sec: number): string {
   return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 }
 
+export interface OpDisplay {
+  label: string;
+  stage?: string;
+  current: number;
+  total: number | null;
+}
+
 export default function ProgressHeader({
   progress,
+  op,
   startedAt,
   onStop,
   running,
 }: {
   progress: ProgressPayload | null;
+  op?: OpDisplay | null;
   startedAt: number | null;
   onStop: () => void;
   running: boolean;
 }) {
   if (!running) return null;
+  if (op) {
+    const total = op.total ?? 0;
+    const pct = total ? Math.min(100, (op.current / total) * 100) : 0;
+    return (
+      <header className="progress-header" role="status">
+        <div className="progress-info">
+          <div className="progress-head">
+            {op.label}
+            {op.stage ? ` — ${op.stage}` : ""}
+            {total ? ` — ${op.current}/${total}` : ` — ${op.current}`}
+          </div>
+        </div>
+        <div className="progress-track" aria-hidden="true">
+          <div className="progress-fill" style={{ width: `${pct}%` }} />
+        </div>
+        <button className="stop-btn" onClick={onStop} aria-label="stop operation">
+          STOP
+        </button>
+      </header>
+    );
+  }
   const p = progress;
   const total = p?.total ?? 0;
   const current = p?.current ?? 0;

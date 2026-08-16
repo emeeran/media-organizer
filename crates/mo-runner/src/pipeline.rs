@@ -11,7 +11,7 @@ use mo_store::Store;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Where the pipeline sends progress/state events. Implemented by the Tauri
 /// shell (rate-limited emit) and by tests (collector).
@@ -35,7 +35,7 @@ pub struct RunSnapshot {
     pub groups: Mutex<Option<Vec<DuplicateGroup>>>,
     pub config: Mutex<Option<RunConfig>>,
     pub skipped: Mutex<Vec<SkippedItem>>,
-    pub cancel_requested: AtomicBool,
+    pub cancel_requested: Arc<AtomicBool>,
 }
 
 /// Mirror of RunState that is trivially copyable under a Mutex.
@@ -100,7 +100,7 @@ impl RunSnapshot {
             groups: Mutex::new(None),
             config: Mutex::new(None),
             skipped: Mutex::new(Vec::new()),
-            cancel_requested: AtomicBool::new(false),
+            cancel_requested: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -139,6 +139,12 @@ impl RunSnapshot {
 
     pub fn state(&self) -> RunStateLite {
         *self.state.lock().unwrap()
+    }
+
+    /// The cancellation flag — shareable with czkawka scans so STOP
+    /// interrupts mid-hash instead of at the next item boundary.
+    pub fn stop_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.cancel_requested.clone()
     }
 }
 

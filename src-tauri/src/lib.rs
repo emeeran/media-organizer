@@ -1,6 +1,7 @@
 //! Media Organizer desktop app — native Rust backend (no sidecar).
 //! All logic runs in-process via #[tauri::command] + events (ADR-11).
 mod commands;
+mod progress_bridge;
 
 /// Validation units re-exported for the command-layer integration tests.
 pub mod commands_test {
@@ -59,6 +60,7 @@ pub fn run() {
                 clock: commands::ClockImpl,
                 runs: mo_runner::RunManager::new(),
                 tools: tool_sessions::ToolRegistry::new(),
+                ops: progress_bridge::OpRegistry::new(),
             });
             app.manage(inner);
             // Wire the runner's spawn hook to the Tauri async runtime (M3).
@@ -106,6 +108,7 @@ pub fn run() {
             utilities::exif_remove,
             utilities::get_schedule,
             utilities::put_schedule,
+            utilities::op_cancel,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

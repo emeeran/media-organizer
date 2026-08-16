@@ -154,8 +154,25 @@ export const convertPreview = (sourceTree: string): Promise<ConvertPreview> =>
 export const convertRun = (
   paths: string[],
   quality = 90,
-): Promise<ConvertRunSummary> =>
-  call<ConvertRunSummary>("convert_run", { paths, quality });
+): Promise<OpStarted> => call<OpStarted>("convert_run", { paths, quality });
+
+/** Await an op's summary via the op://done event (background ops). */
+export const awaitOpDone = (
+  opId: string,
+): Promise<unknown> =>
+  new Promise((resolve) => {
+    void (async () => {
+      const un = await listen<{ op_id: string; summary: unknown }>(
+        "op://done",
+        (e) => {
+          if (e.payload.op_id === opId) {
+            un();
+            resolve(e.payload.summary);
+          }
+        },
+      );
+    })();
+  });
 
 export const emptyDirsPreview = (roots: string[]): Promise<EmptyDirsPreview> =>
   call<EmptyDirsPreview>("empty_dirs_preview", { roots });
@@ -174,8 +191,7 @@ export const sanitizePreview = (
 
 export const sanitizeRun = (
   renames: { path: string; new_name: string }[],
-): Promise<{ renamed: number; failed: number }> =>
-  call<{ renamed: number; failed: number }>("sanitize_run", { renames });
+): Promise<OpStarted> => call<OpStarted>("sanitize_run", { renames });
 
 export const getSchedule = (): Promise<ScheduleConfig> =>
   call<ScheduleConfig>("get_schedule");
@@ -290,3 +306,54 @@ export const toolActQuarantine = (ticket: string): Promise<BatchRecord> =>
 export const onToolState = (
   onEvent: (payload: { ticket: string; state: string; groups?: number; flats?: number }) => void,
 ): Promise<UnlistenFn> => listen<{ ticket: string; state: string }>("tool://state", (e) => onEvent(e.payload));
+
+// ---- Background operations (convert / sanitize / exif) ------------------- //
+
+export interface OpStarted {
+  op_id: string;
+  total?: number;
+}
+
+export const opCancel = (opId: string): Promise<boolean> =>
+  call<boolean>("op_cancel", { opId });
+
+export interface OpProgress {
+  op_id: string;
+  label: string;
+  current: number;
+  total: number;
+}
+
+export interface ToolProgressEvent {
+  op_id: string;
+  label: string;
+  stage: string;
+  current: number;
+  total: number | null;
+  bytes: number;
+  bytes_total: number;
+}
+
+/** Live progress for scan tools (tool://progress) and utility ops (op://progress). */
+export const onProgress = (
+  handlers: {
+    onTool?: (p: ToolProgressEvent) => void;
+    onOp?: (p: OpProgress) => void;
+    onOpDone?: (payload: { op_id: string; summary: unknown }) => void;
+  },
+): Promise<() => void> => {
+  return (async () => {
+    const u1 = await listen<ToolProgressEvent>("tool://progress", (e) =>
+      handlers.onTool?.(e.payload),
+    );
+    const u2 = await listen<OpProgress>("op://progress", (e) => handlers.onOp?.(e.payload));
+    const u3 = await listen<{ op_id: string; summary: unknown }>("op://done", (e) =>
+      handlers.onOpDone?.(e.payload),
+    );
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  })();
+};

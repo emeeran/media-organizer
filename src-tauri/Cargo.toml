@@ -27,3 +27,5 @@ mo-runner = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 image = { workspace = true }
+crossbeam-channel = { workspace = true }
+czkawka_core = { workspace = true }
