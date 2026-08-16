@@ -23,13 +23,13 @@ swallowing) need closing before this ships to anyone other than the author.
 - [ ] `src-tauri/src/utilities.rs:241-260` — `get_schedule`/`put_schedule` persist config that **nothing executes**. Misleading API: either implement the runner (tokio interval submitting preview-only runs) or remove the commands + UI until real.
 - [ ] `src-tauri/src/lib.rs:96` — `.run(|_,_| {})`: no shutdown handling. Long scans are OS-killed; tool-session threads orphaned. Acceptable for v1 (crash-resume checkpoints exist) but document it as accepted risk or wire `RunEvent::Exit`.
 - [ ] `src-tauri/src/tool_sessions.rs:461` — `members[0]` indexing panics on an empty selection group (selected_group is built from a filtered set — verify invariant or `.first()`).
-- [ ] `src-tauri/src/commands.rs:71` — `config.source_trees[0]` panics if empty; `validate_source_trees` returns first so it's currently unreachable, but the indexing is one refactor away from a panic. Use `.first()`.
+- [ ] `src-tauri/src/commands.rs:71,216,353` — `config.source_trees[0]` panics on empty input and **is reachable from IPC**: `validate_source_trees` loops over `source_trees` (empty loop = Ok) and never requires non-empty. Same unguarded index at `mo-runner/src/manager.rs:51`. Use `.first()` + reject empty in validation. *(Pipeline's original audit wrongly called this unreachable — corrected after blind review.)*
 - [ ] Test coverage cliff: the domain/store/tools layers are tested; **zero tests exercise the Tauri command layer** (31 commands) — the exact layer where the allowlist bypass lives.
 - [ ] `src-tauri/src/thumbnail.rs:76-77` — cache write failures silently dropped (`let _ =`). Thumbnails silently degrade; log at warn.
 
 ## Medium / Low
 
-- [ ] MED `src-tauri/src/thumbnail.rs:100,112` — ffmpeg arg injection: filenames starting with `-` are parsed as options. Prefix paths with `./` or pass `-i` before the path explicitly.
+- ~~MED ffmpeg arg injection~~ **RETRACTED** (blind review): `-i` immediately precedes the path in both invocations, so a leading-dash filename is consumed as `-i`'s value, not parsed as an option. Not injectable as written.
 - [ ] MED Logging coverage: 4 `log::` calls total; scan failures, pipeline errors, command failures all unlogged. Add `log::error!` at command error returns.
 - [ ] MED `crates/mo-runner/src/fs_gateway.rs:44` — `size()` returns 0 on metadata failure; flows into undo fingerprints. Low impact (path usually validated) but silent.
 - [ ] MED Env vars (`MEDIA_ORG_DB`, `MEDIA_ORG_ALLOWED_ROOTS`, `MEDIA_ORG_THUMB_SIZE`) undocumented in README/CLAUDE.md.
@@ -50,7 +50,42 @@ swallowing) need closing before this ships to anyone other than the author.
 - **Undo-safety on sanitize/convert**: in-place renames and PNG→JPG conversions bypass the Operation-batch pipeline by design (same-directory renames, explicit `delete_originals` opt-in) — matches the Python-era contract; documented here rather than silently changed.
 - **Silent `.ok()` on `app.emit`** (`run://progress` etc.): emitting to a dead webview is unrecoverable by design; ignoring is correct, listed only because the observability audit flagged it.
 
+## Missed by pipeline, caught by blind review
+
+Verified true against the code before logging (not averaged, not auto-trusted):
+
+- **BLOCKER `tool_sessions.rs:472→492`** — `tool_act_quarantine` takes the
+  store Mutex, then `with_store` re-locks it: `std::sync::Mutex` is not
+  reentrant → the Quarantine button deadlocks the whole app (all
+  store-touching commands hang). Pipeline's correctness subagent reported a
+  vague "potential deadlock pattern" and mislocated it; the blind review found
+  the actual guaranteed one.
+- **BLOCKER undo not atomic** (`mo-domain/src/undo.rs:63-101`) — a mid-batch
+  failure leaves earlier inverses applied and the batch still `executed`;
+  retry then bricks with `ExternalModification`. Forward execution rolls back;
+  the safety net doesn't. Pipeline missed this entirely.
+- **HIGH double-move from concatenated groups** — exact + perceptual stages can
+  both claim one file; `validate_batch` checks destination uniqueness but never
+  source uniqueness. The fix (`exact_group_paths`/`remaining_items` in
+  `mo-tools/src/duplicates.rs:158-172`) exists as dead code — written, never
+  wired.
+- **HIGH allowlist is lexical** (`organize.rs:12-19`) — `is_within` is prefix
+  comparison; `..` escapes it. Compounding: `Settings.tsx:103-104` tells users
+  an empty allowlist "refuses sources" when the code allows everything.
+- **HIGH dead crash-resume feature** — `save_checkpoint` has zero production
+  callers, yet resume UI/IPC/DB surface all ship.
+- **MED stale `src-tauri/Cargo.lock`** committed alongside the workspace lock.
+- Pipeline's audit also contained two factual errors (the two retractions
+  above). Both surfaced only under the sanitized pass.
+
+## Honest limit
+
+The blind reviewer runs on the same underlying model as the pipeline; a
+sanitized dispatch removes self-grading and framing bias but not model blind
+spots. For a genuinely independent signal, paste samples of the finished code
+into a brand-new session (fresh conversation, ideally different reviewer) and
+ask the same cold-review question.
+
 ## Out-of-band note
 
-Phase 5's blind review (`blind-review.md`) may flag items this audit missed;
-see its "Missed by pipeline" section after reconciliation.
+Phase 5's blind review is saved verbatim at `.pipeline/blind-review.md`.
