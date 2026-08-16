@@ -48,7 +48,7 @@ import {
 type Phase = "idle" | "running" | "previewed" | "executing" | "executed" | "failed";
 type View = ToolKey;
 type SortKey = "smart" | "dupes" | "size" | "date" | "path";
-type Theme = "light" | "dark";
+type Theme = "light" | "dark" | "sepia";
 
 const SORTS: { key: SortKey; label: string }[] = [
   { key: "smart", label: "Default order" },
@@ -150,7 +150,9 @@ function AppInner() {
   const [config, setConfig] = useState<RunConfig>(DEFAULT_CONFIG);
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem(THEME_KEY);
-    return saved === "light" || saved === "dark" ? saved : preferredTheme();
+    return saved === "light" || saved === "dark" || saved === "sepia"
+      ? saved
+      : preferredTheme();
   });
   const esRef = useRef<{ close: () => void } | null>(null);
   const runStartRef = useRef<number | null>(null);

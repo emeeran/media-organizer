@@ -11,9 +11,9 @@
   --panel: #161a21;
   --panel-2: #1e232d;
   --panel-3: #272e3b;
-  --ink: #e7ecf3;
-  --ink-2: #c4ccd8;
-  --muted: #8b94a4;
+  --ink: #f2f5fa;
+  --ink-2: #d3dae6;
+  --muted: #a6b0c2;
   --accent: #4c8dff;
   --accent-hover: #3a78ee;
   --accent-fg: #ffffff;
@@ -31,31 +31,80 @@
   --bar: #11141b;
   --rail-w: 288px;
   --maxw: 1280px;
+  /* Sidebar tokens (dark default) */
+  --bg-sidebar: #16181d;
+  --sidebar-ink: #eef2f8;
+  --sidebar-ink-dim: #c3cbd9;
+  --sidebar-hint: #9aa4b5;
+  --sidebar-hover: rgba(255, 255, 255, 0.08);
+  --sidebar-active: rgba(79, 140, 255, 0.18);
+  --sidebar-border: #262a33;
 }
 
-[data-theme="light"] {
+html[data-theme="light"] {
   color-scheme: light;
   --bg: #eef1f6;
   --panel: #ffffff;
   --panel-2: #f4f6fa;
   --panel-3: #e9edf4;
-  --ink: #151a23;
-  --ink-2: #353d4a;
-  --muted: #5d6776;
+  --ink: #0d1220;
+  --ink-2: #232c3b;
+  --muted: #414c5e;
   --accent: #1f63d6;
   --accent-hover: #1a56bd;
   --accent-fg: #ffffff;
-  --good: #159e6b;
-  --warn: #b17800;
-  --bad: #d23f58;
+  --good: #0d7d52;
+  --warn: #8a5f00;
+  --bad: #c22b46;
   --bad-bg: #fde8ec;
-  --bad-fg: #8a1a2b;
-  --border: #dde2ea;
-  --border-2: #c6cdd8;
+  --bad-fg: #7a0f20;
+  --border: #d7dee9;
+  --border-2: #bcc5d3;
   --shadow: 0 8px 22px rgba(20, 30, 50, 0.1);
   --bar: #e3e8f0;
+  /* Blue sidebar (light theme) */
+  --bg-sidebar: #1f63d6;
+  --sidebar-ink: #ffffff;
+  --sidebar-ink-dim: rgba(255, 255, 255, 0.72);
+  --sidebar-hint: rgba(255, 255, 255, 0.62);
+  --sidebar-hover: rgba(255, 255, 255, 0.14);
+  --sidebar-active: rgba(255, 255, 255, 0.22);
+  --sidebar-border: rgba(255, 255, 255, 0.25);
 }
 
+/* Sepia theme — warm paper tones, WCAG-minded ink contrast. */
+html[data-theme="sepia"] {
+  color-scheme: light;
+  --bg: #efe6d3;
+  --panel: #f8f1e2;
+  --panel-2: #f2ead8;
+  --panel-3: #e9dfc8;
+  --ink: #2a2013;
+  --ink-2: #43361f;
+  --muted: #5d4e33;
+  --accent: #9a6a1f;
+  --accent-hover: #855a14;
+  --accent-fg: #fffaf0;
+  --good: #4a7031;
+  --warn: #8a5f00;
+  --bad: #a8323f;
+  --bad-bg: #f6e0d8;
+  --bad-fg: #6f1620;
+  --border: #ddd0b4;
+  --border-2: #c8b894;
+  --shadow: 0 8px 22px rgba(80, 60, 20, 0.14);
+  --bar: #e8dcc2;
+  /* Deeper sepia-brown sidebar */
+  --bg-sidebar: #6b5330;
+  --sidebar-ink: #fdf8ec;
+  --sidebar-ink-dim: rgba(253, 248, 236, 0.78);
+  --sidebar-hint: rgba(253, 248, 236, 0.66);
+  --sidebar-hover: rgba(253, 248, 236, 0.14);
+  --sidebar-active: rgba(253, 248, 236, 0.22);
+  --sidebar-border: rgba(253, 248, 236, 0.28);
+}
+
+/* Dark theme: sidebar tokens + brighter secondary text for legibility. */
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 
@@ -936,8 +985,9 @@ code {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  background: var(--bg-sidebar, #16181d);
-  border-right: 1px solid var(--border, #2a2d35);
+  background: var(--bg-sidebar);
+  color: var(--sidebar-ink);
+  border-right: 1px solid var(--sidebar-border);
 }
 .sidebar-brand {
   display: flex;
@@ -959,6 +1009,7 @@ code {
 .brand-name {
   font-size: 13px;
   font-weight: 600;
+  color: var(--sidebar-ink);
 }
 .sidebar-group {
   margin-bottom: 10px;
@@ -967,7 +1018,8 @@ code {
   font-size: 10px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  opacity: 0.5;
+  color: var(--sidebar-hint);
+  opacity: 1;
   padding: 4px 10px;
 }
 .sidebar-tool {
@@ -979,21 +1031,25 @@ code {
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: inherit;
+  color: var(--sidebar-ink-dim);
   cursor: pointer;
   text-align: left;
   font-size: 13px;
+  font-weight: 500;
 }
 .sidebar-tool:hover {
-  background: rgba(127, 127, 127, 0.12);
+  background: var(--sidebar-hover);
+  color: var(--sidebar-ink);
 }
 .sidebar-tool.active {
-  background: rgba(79, 140, 255, 0.18);
-  box-shadow: inset 2px 0 0 #4f8cff;
+  background: var(--sidebar-active);
+  color: var(--sidebar-ink);
+  box-shadow: inset 2px 0 0 rgba(255, 255, 255, 0.65);
 }
 .tool-hint {
   font-size: 10px;
-  opacity: 0.55;
+  color: var(--sidebar-hint);
+  font-weight: 400;
 }
 
 /* Path config panel */

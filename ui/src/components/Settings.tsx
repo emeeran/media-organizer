@@ -14,7 +14,7 @@ import {
 import type { ApiError, RunConfig } from "../types";
 import About from "./About";
 
-type Theme = "light" | "dark";
+type Theme = "light" | "dark" | "sepia";
 
 interface Props {
   theme: Theme;
@@ -80,6 +80,14 @@ export default function Settings({ theme, onTheme, config, onApplyConfig }: Prop
             aria-pressed={theme === "dark"}
           >
             Dark
+          </button>
+          <button
+            type="button"
+            className={"seg-btn" + (theme === "sepia" ? " active" : "")}
+            onClick={() => onTheme("sepia")}
+            aria-pressed={theme === "sepia"}
+          >
+            Sepia
           </button>
         </div>
       </div>
