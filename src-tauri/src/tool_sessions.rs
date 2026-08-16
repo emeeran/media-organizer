@@ -198,8 +198,23 @@ fn run_tool(
                 stop,
                 None,
             )?;
+            // Exact groups win: perceptual groups whose members are already
+            // claimed are dropped / trimmed (one file, one group, one move).
+            let claimed = mo_tools::duplicates::exact_group_paths(&exact);
             let mut g = exact.groups;
-            g.extend(similar.groups);
+            for grp in similar.groups {
+                let fresh: Vec<_> = grp
+                    .members
+                    .into_iter()
+                    .filter(|m| !claimed.contains(&m.path))
+                    .collect();
+                if fresh.len() >= 2 {
+                    g.push(DuplicateGroup {
+                        members: fresh,
+                        ..grp
+                    });
+                }
+            }
             (g, vec![])
         }
         SimilarImages => (
@@ -380,8 +395,8 @@ pub fn tool_selection_apply(
                 let keeper = elect_keeper(g, RetentionStrategy::Original, None);
                 sel.insert(keeper.path.clone());
             }
-            if !flats.is_empty() {
-                sel.insert(flats[0].path.clone());
+            if let Some(first) = flats.first() {
+                sel.insert(first.path.clone());
             }
         }
     }
@@ -456,13 +471,13 @@ pub fn tool_act_quarantine(
             .cloned()
             .collect(),
     };
-    let root = std::path::PathBuf::from(
-        // Quarantine lands under the first included directory.
-        selected_group.members[0].path.clone(),
-    )
-    .parent()
-    .map(|p| p.to_path_buf())
-    .unwrap_or_default();
+    // Quarantine lands under the parent dir of the first selected file.
+    let root = selected_group
+        .members
+        .first()
+        .and_then(|m| std::path::Path::new(&m.path).parent())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
     let config = RunConfig {
         source_trees: vec![root.to_string_lossy().to_string()],
         dupes_found_dir: "dupes-found".into(),
@@ -495,7 +510,11 @@ pub fn tool_act_quarantine(
         .with_store(|st| {
             st.create_run(
                 &run_id,
-                &config.source_trees[0],
+                config
+                    .source_trees
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or(""),
                 &config_json,
                 &state.clock.now_utc_iso(),
             )

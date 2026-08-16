@@ -48,7 +48,14 @@ impl RunManager {
         F: FnOnce(Arc<RunSnapshot>, RunConfig) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        let snap = Arc::new(RunSnapshot::new(run_id, &config.source_trees[0]));
+        let snap = Arc::new(RunSnapshot::new(
+            run_id,
+            config
+                .source_trees
+                .first()
+                .map(String::as_str)
+                .unwrap_or(""),
+        ));
         self.runs
             .lock()
             .unwrap()
@@ -136,7 +143,8 @@ pub fn replan(
         config
             .destination_root
             .clone()
-            .unwrap_or_else(|| config.source_trees[0].clone()),
+            .or_else(|| config.source_trees.first().cloned())
+            .unwrap_or_default(),
     );
     let operations = mo_domain::disposition::plan_operations(
         &items,
@@ -164,7 +172,7 @@ pub fn replan(
     let preview = RunPreview {
         run_id: run_id.into(),
         state: RunState::Previewed,
-        source_tree: config.source_trees[0].clone(),
+        source_tree: config.source_trees.first().cloned().unwrap_or_default(),
         source_trees: config.source_trees.clone(),
         inventory_count: items.len(),
         skipped: snap.skipped.lock().unwrap().clone(),

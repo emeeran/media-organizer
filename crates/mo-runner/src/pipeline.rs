@@ -286,7 +286,8 @@ pub fn plan(
         config
             .destination_root
             .clone()
-            .unwrap_or_else(|| config.source_trees[0].clone()),
+            .or_else(|| config.source_trees.first().cloned())
+            .unwrap_or_default(),
     );
     let operations = plan_operations(
         &items,
@@ -394,7 +395,8 @@ pub fn confirm_execute(
         config
             .destination_root
             .clone()
-            .unwrap_or_else(|| config.source_trees[0].clone()),
+            .or_else(|| config.source_trees.first().cloned())
+            .unwrap_or_default(),
     );
     // Re-resolve destinations that appeared since planning (NFR-3).
     let operations = mo_domain::batch::resolve_existing_destinations(operations, deps.gateway);

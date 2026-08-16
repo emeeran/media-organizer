@@ -85,6 +85,7 @@ pub fn scan_exact_duplicates(
             });
         }
     }
+    groups.retain(|g| !g.members.is_empty());
     groups.sort_by(|a, b| a.members[0].path.cmp(&b.members[0].path));
     Ok(ToolResults { groups })
 }
@@ -150,6 +151,7 @@ pub fn scan_similar_images(
             members,
         });
     }
+    groups.retain(|g| !g.members.is_empty());
     groups.sort_by(|a, b| a.members[0].path.cmp(&b.members[0].path));
     Ok(ToolResults { groups })
 }

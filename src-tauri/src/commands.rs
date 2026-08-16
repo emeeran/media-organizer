@@ -47,6 +47,11 @@ fn validate_source_trees(
     config: &RunConfig,
     allowed_roots: &[String],
 ) -> Result<PathBuf, OrganizerError> {
+    if config.source_trees.is_empty() {
+        return Err(OrganizerError::InvalidSourceTree {
+            message: "source_trees must contain at least one directory".into(),
+        });
+    }
     for raw in &config.source_trees {
         let src = Path::new(raw);
         if !src.is_absolute() {
@@ -68,7 +73,7 @@ fn validate_source_trees(
     let dest = config
         .destination_root
         .clone()
-        .unwrap_or_else(|| config.source_trees[0].clone());
+        .unwrap_or_else(|| config.source_trees.first().cloned().unwrap_or_default());
     let dest_path = Path::new(&dest);
     if !dest_path.is_absolute() {
         return Err(OrganizerError::InvalidSourceTree {
@@ -142,9 +147,7 @@ async fn drive_run(
                     Ok(r) => r,
                     Err(e) => return finalize_failed(&app, &snap, &e, &guard),
                 };
-            let exact_count = exact.groups.len();
-            let mut all_groups = exact.groups;
-            let _ = exact_count;
+            let mut all_groups = exact.groups.clone();
             snap.emit(
                 RunStateLite::Detecting,
                 0,
@@ -161,7 +164,25 @@ async fn drive_run(
                 Ok(r) => r,
                 Err(e) => return finalize_failed(&app, &snap, &e, &guard),
             };
-            all_groups.extend(similar.groups);
+            // A byte-identical pair is also a perceptual match: drop perceptual
+            // groups whose members are all already claimed by an exact group,
+            // and drop any member already claimed (prevents one file being
+            // keeper in one group and dupe in another → two moves for one
+            // source, which would fail validation and roll back the batch).
+            let claimed = mo_tools::duplicates::exact_group_paths(&exact);
+            for g in similar.groups {
+                let fresh: Vec<_> = g
+                    .members
+                    .into_iter()
+                    .filter(|m| !claimed.contains(&m.path))
+                    .collect();
+                if fresh.len() >= 2 {
+                    all_groups.push(mo_domain::item::DuplicateGroup {
+                        members: fresh,
+                        ..g
+                    });
+                }
+            }
             snap.emit(
                 RunStateLite::Detecting,
                 0,
@@ -213,7 +234,7 @@ async fn drive_run(
         let preview = RunPreview {
             run_id: snap.run_id.clone(),
             state: RunState::Previewed,
-            source_tree: config.source_trees[0].clone(),
+            source_tree: config.source_trees.first().cloned().unwrap_or_default(),
             source_trees: config.source_trees.clone(),
             inventory_count: snap
                 .items
@@ -343,14 +364,18 @@ pub fn create_run(
         .with_store(|s| {
             s.create_run(
                 &run_id,
-                &config.source_trees[0],
+                config
+                    .source_trees
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or(""),
                 &config_json,
                 &state.clock.now_utc_iso(),
             )
         })
         .map_err(|e| api_err(&e))?;
     let inner: SharedAppState = state.inner().clone();
-    let source_tree = config.source_trees[0].clone();
+    let source_tree = config.source_trees.first().cloned().unwrap_or_default();
     let source_trees = config.source_trees.clone();
     let cfg_task = config.clone();
     state.runs.submit(&run_id, config, move |snap, _config| {
@@ -620,7 +645,11 @@ pub fn resume_run(
     };
     let snap = std::sync::Arc::new(mo_runner::RunSnapshot::new(
         &run_id,
-        &config.source_trees[0],
+        config
+            .source_trees
+            .first()
+            .map(String::as_str)
+            .unwrap_or(""),
     ));
     *snap.skipped.lock().unwrap() = skipped;
     state.runs.drop_run(&run_id); // replace any stale registration
@@ -653,7 +682,7 @@ pub fn resume_run(
         let preview = RunPreview {
             run_id: run_id_task.clone(),
             state: RunState::Previewed,
-            source_tree: config.source_trees[0].clone(),
+            source_tree: config.source_trees.first().cloned().unwrap_or_default(),
             source_trees: config.source_trees.clone(),
             inventory_count: snap
                 .items

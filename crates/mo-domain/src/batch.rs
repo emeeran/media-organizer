@@ -104,7 +104,14 @@ pub fn validate_batch(
                 ));
             }
         }
-        sources.insert(norm_key(&op.source));
+        // A source must appear in exactly one MOVE op: two moves for one file
+        // means the first vacates it and the second fails mid-batch.
+        if !sources.insert(norm_key(&op.source)) {
+            return Err(validation_failed(
+                "duplicate source in batch",
+                serde_json::json!({ "source": op.source }),
+            ));
+        }
     }
 
     for op in ops {
@@ -216,6 +223,18 @@ mod tests {
             dest_size_at_exec: None,
             dest_fingerprint_at_exec: None,
         }
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_sources() {
+        let gw = MemGateway::new();
+        // Two ops both moving /s/a.jpg → distinct destinations.
+        let ops = vec![
+            move_op(1, "/s/a.jpg", "/d/x.jpg"),
+            move_op(2, "/s/a.jpg", "/d/y.jpg"),
+        ];
+        let err = validate_batch(&ops, Path::new("/"), &[], &gw).unwrap_err();
+        assert_eq!(err.code(), "validation_failed");
     }
 
     #[test]
