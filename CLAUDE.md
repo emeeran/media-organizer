@@ -1,6 +1,6 @@
 # Project Context: Spec-Driven Development (SDD)
 
-## Tech Stack (Rust migration in progress — see ADRs 11–16)
+## Tech Stack (Rust native, v1.0 — see ADRs 11–16)
 - **Backend:** Rust workspace (`crates/mo-*` + `src-tauri` app crate), Tauri 2 in-process
   commands + events (no HTTP server, no sidecar after cutover)
 - **Frontend:** React 19 + TypeScript + Vite in `ui/`
@@ -8,8 +8,6 @@
   types). MSRV 1.94.1 enforced via `rust-toolchain.toml`
 - **Persistence:** rusqlite (bundled) in `mo-store`; schema reused verbatim from the
   Python era + `tool_sessions`/`tool_results`
-- **Legacy:** `backend/` (Python FastAPI) is frozen as the behavioral oracle and is
-  deleted at cutover (M8). Run it with `uv run` until then.
 
 ## Pipeline
 Run `make help` for targets. Order: domain → reqs → spec → review (PASS required) → code → tests.

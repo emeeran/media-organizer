@@ -116,7 +116,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "image",
@@ -3535,7 +3535,7 @@ dependencies = [
 
 [[package]]
 name = "mo-domain"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3546,7 +3546,7 @@ dependencies = [
 
 [[package]]
 name = "mo-media"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "image",
@@ -3559,7 +3559,7 @@ dependencies = [
 
 [[package]]
 name = "mo-runner"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "mo-domain",
@@ -3574,7 +3574,7 @@ dependencies = [
 
 [[package]]
 name = "mo-store"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "log",
@@ -3588,7 +3588,7 @@ dependencies = [
 
 [[package]]
 name = "mo-tools"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "crossbeam-channel",

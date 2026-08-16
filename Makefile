@@ -6,13 +6,12 @@
 #
 # Stage map: 1 domain · 2 reqs · 3 spec · 4 ADR(optional) · 5 review · 6 code · 7 tests
 #
-# Rust migration (ADRs 11-16): backend = Rust workspace, frontend = ui/.
-# The Python backend/ tree is frozen as the behavioral oracle until cutover
-# (M8), then deleted. Legacy targets: `make legacy-test`, `make legacy-sidecar`.
+# Rust native (ADRs 11-16): single-process Tauri app; the Python backend was
+# removed at the 1.0.0 cutover.
 
 CLAUDE_FLAGS := claude -p --permission-mode acceptEdits
 
-.PHONY: help setup domain reqs spec adr review code tests test run lint format clean all frontend-install frontend-build desktop legacy-test legacy-sidecar
+.PHONY: help setup domain reqs spec adr review code tests test run lint format clean all frontend-install frontend-build desktop
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "SDD Pipeline — make targets:\n\n"} /^[a-zA-Z_-]+:.*##/ { printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -74,24 +73,9 @@ frontend-build: ## Build the React frontend into ui/dist
 desktop: frontend-build ## Build the desktop .deb (native Rust backend, no sidecar)
 	cd src-tauri && cargo tauri build
 
-legacy-test: ## Run the FROZEN Python oracle suite (deleted at cutover M8)
-	cd backend && uv run pytest -v
-
-legacy-sidecar: ## Freeze the legacy Python sidecar (frozen stack — cutover deletes this)
-	cd backend && uv run pyinstaller --onefile --name media-organizer-backend \
-		--collect-all av --collect-all rawpy --collect-all pillow_heif \
-		--collect-all PIL --collect-all numpy --collect-all sqlalchemy --collect-all pydantic_core --collect-all reverse_geocoder \
-		--collect-submodules fastapi --collect-submodules uvicorn --collect-submodules starlette \
-		--collect-submodules pydantic --collect-submodules python_multipart \
-		--distpath ../src-tauri/binaries --workpath /tmp/pyinstaller-build --specpath /tmp/pyinstaller-build \
-		--clean --noconfirm launcher.py
-	@cp src-tauri/binaries/media-organizer-backend \
-		"src-tauri/binaries/media-organizer-backend-$$(rustc -vV | sed -n 's/host: //p')"
-
 clean: ## Remove build/test caches only (never source or docs)
 	@find . -path ./target -prune -o -path ./node_modules -prune -o \
-		-type d \( -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' \) \
-		-exec rm -rf {} + 2>/dev/null || true
+		-type d -name '.pytest_cache' -exec rm -rf {} + 2>/dev/null || true
 	@echo "Cleaned build/test caches."
 
 all: setup tests ## Full pipeline: setup -> domain -> ... -> code -> tests
