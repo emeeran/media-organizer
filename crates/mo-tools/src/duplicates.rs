@@ -3,7 +3,10 @@
 //! our DuplicateGroup model happen here, groups re-sorted by first-member
 //! path (czkawka iteration order is not contractual; NFR-4).
 
-use crate::params::{similar_images_max_difference, ToolParams, ToolResults};
+use crate::params::{
+    cancelled_err, epoch_to_iso, similar_images_max_difference, to_pathbufs, ToolParams,
+    ToolResults,
+};
 use crossbeam_channel::{Receiver, Sender};
 use czkawka_core::common::model::{CheckingMethod, HashType};
 use czkawka_core::common::progress_data::ProgressData;
@@ -14,13 +17,8 @@ use czkawka_core::tools::similar_images::{SimilarImages, SimilarImagesParameters
 use mo_domain::item::{DuplicateGroup, Item};
 use mo_domain::model::{MediaKind, OrganizerError};
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-
-fn to_pathbufs(dirs: &[String]) -> Vec<PathBuf> {
-    dirs.iter().map(PathBuf::from).collect()
-}
 
 /// Stage 0: exact duplicates via content hash (Blake3 + 4KB prehash + cache).
 /// Returns groups of byte-identical files.
@@ -55,10 +53,7 @@ pub fn scan_exact_duplicates(
 
     finder.search(stop_flag, progress);
     if stop_flag.load(Ordering::Relaxed) {
-        return Err(OrganizerError::ValidationFailed {
-            message: "cancelled".into(),
-            details: serde_json::Value::Null,
-        });
+        return Err(cancelled_err());
     }
 
     let mut groups: Vec<DuplicateGroup> = Vec::new();
@@ -128,10 +123,7 @@ pub fn scan_similar_images(
 
     tool.search(stop_flag, progress);
     if stop_flag.load(Ordering::Relaxed) {
-        return Err(OrganizerError::ValidationFailed {
-            message: "cancelled".into(),
-            details: serde_json::Value::Null,
-        });
+        return Err(cancelled_err());
     }
 
     let mut groups: Vec<DuplicateGroup> = Vec::new();
@@ -185,12 +177,6 @@ fn kind_for_ext(path: &str) -> MediaKind {
         "mp4" | "mov" | "mkv" | "avi" | "m4v" | "webm" => MediaKind::Video,
         _ => MediaKind::Photo,
     }
-}
-
-fn epoch_to_iso(secs: u64) -> String {
-    chrono::DateTime::from_timestamp(secs as i64, 0)
-        .map(|dt| dt.to_rfc3339())
-        .unwrap_or_default()
 }
 
 // Re-export for the progress bridge.

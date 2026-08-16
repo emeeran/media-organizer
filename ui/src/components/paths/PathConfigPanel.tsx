@@ -82,10 +82,6 @@ export default function PathConfigPanel({
   config: PathConfig;
   onChange: (c: PathConfig) => void;
 }) {
-  const [dropTarget, setDropTarget] = useState<"included" | "excluded" | "reference" | null>(
-    null
-  );
-
   // Tauri drag-drop lands as absolute paths on the window (dragDropEnabled).
   useState(() => {
     const unlisten = getCurrentWebview()
@@ -104,8 +100,6 @@ export default function PathConfigPanel({
       .catch(() => {});
     return unlisten;
   });
-  void dropTarget;
-  void setDropTarget;
 
   return (
     <section className="path-config" aria-label="directories">

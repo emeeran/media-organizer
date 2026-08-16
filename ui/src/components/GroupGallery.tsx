@@ -3,18 +3,11 @@ import { Virtuoso } from "react-virtuoso";
 import { overrideKeepers } from "../api";
 import type { ApiError, DuplicateGroupPreview, RunPreview } from "../types";
 import Thumbnail from "./Thumbnail";
+import { basename, humanSize, formatDate } from "../format";
 
-const basename = (p: string) => p.split("/").pop() || p;
 
-const humanSize = (b: number): string => {
-  if (b < 1024) return `${b} B`;
-  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
-  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-};
 
 /** EXIF DateTimeOriginal arrives as "YYYY:MM:DD HH:MM:SS"; show just the date. */
-const formatDate = (d: string | null): string => (d ? d.slice(0, 10).replace(/:/g, "-") : "—");
 
 interface Props {
   groups: DuplicateGroupPreview[];

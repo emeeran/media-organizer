@@ -3,6 +3,7 @@
 // downloaded here — no backend round-trip, and they reflect any keeper overrides.
 
 import type { RunPreview } from "./types";
+import { basename, humanSize, formatDate } from "./format";
 
 export type ReportFormat = "csv" | "md" | "json";
 
@@ -12,17 +13,9 @@ export const REPORT_FORMATS: { key: ReportFormat; label: string; ext: string }[]
   { key: "json", label: "JSON", ext: "json" },
 ];
 
-const basename = (p: string) => p.split("/").pop() || p;
 
-const humanSize = (b: number): string => {
-  if (b < 1024) return `${b} B`;
-  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
-  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-};
 
 /** EXIF DateTimeOriginal arrives as "YYYY:MM:DD HH:MM:SS"; show just the date. */
-const formatDate = (d: string | null): string => (d ? d.slice(0, 10).replace(/:/g, "-") : "—");
 
 const stamp = (): string => new Date().toISOString().slice(0, 10);
 const runShort = (id: string): string => id.slice(0, 8);

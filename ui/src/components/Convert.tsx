@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { convertPreview, convertRun, type ConvertRunSummary } from "../api";
 import type { ApiError } from "../types";
+import { basename } from "../format";
 
 interface Props {
   defaultSource: string;
   disabled?: boolean;
 }
 
-const basename = (p: string) => p.split("/").pop() || p;
 
 /** PNG → JPG converter (Organize sidebar). Destructive: originals are deleted
  * after conversion — the confirm modal says so, and there is no undo. */

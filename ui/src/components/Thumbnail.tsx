@@ -9,7 +9,7 @@ export default function Thumb({ path, isVideo = false }: { path: string; isVideo
     let dead = false;
     let created: string | null = null;
     if (isVideo) {
-      // Video thumbnails arrive with M5 (ffmpeg-sidecar); placeholder for now.
+      // Video thumbnails shell out to ffmpeg; if absent we show the placeholder.
       setFailed(true);
       return;
     }

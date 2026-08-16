@@ -8,13 +8,13 @@ import {
   type HealthReport,
 } from "../api";
 import type { ApiError } from "../types";
+import { basename } from "../format";
 
 interface Props {
   defaultRoot: string;
   disabled?: boolean;
 }
 
-const basename = (p: string) => p.split("/").pop() || p;
 
 /** Organize-tab utilities: empty-folder cleanup (#1), library health check (#8),
  * filename sanitizer (#11). All preview-first; mutating actions confirm. */

@@ -1,6 +1,4 @@
 // Typed IPC client for the native Rust backend (Tauri commands + events).
-// Same exported names/arity as the old fetch client so components port
-// unchanged; `fetch()` → `invoke()`, SSE `EventSource` → `listen()`.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -39,8 +37,8 @@ export const getRun = (id: string): Promise<RunPreview | ProgressPayload> =>
   call<RunPreview | ProgressPayload>("get_run", { runId: id });
 
 /**
- * Stream live run progress over Tauri events (`run://progress`) instead of
- * SSE. The backend emits a terminal `run://state` event (previewed /
+ * Stream live run progress over Tauri events (`run://progress`).
+ * The backend emits a terminal `run://state` event (previewed /
  * executed / failed / discarded) — at which point the caller should fetch the
  * final RunPreview once via getRun().
  */
@@ -75,9 +73,6 @@ export const streamRun = (
   })();
   return { close: finish };
 };
-
-export const cancelRun = (id: string): Promise<boolean> =>
-  call<boolean>("cancel_run", { runId: id });
 
 export const confirmRun = (id: string): Promise<BatchRecord> =>
   call<BatchRecord>("confirm_run", { runId: id });
@@ -181,15 +176,6 @@ export const sanitizeRun = (
   renames: { path: string; new_name: string }[],
 ): Promise<{ renamed: number; failed: number }> =>
   call<{ renamed: number; failed: number }>("sanitize_run", { renames });
-
-export const exifRemove = (
-  roots: string[],
-  outputDir: string,
-): Promise<{ written: number; paths: string[] }> =>
-  call<{ written: number; paths: string[] }>("exif_remove", {
-    roots,
-    outputDir,
-  });
 
 export const getSchedule = (): Promise<ScheduleConfig> =>
   call<ScheduleConfig>("get_schedule");
@@ -299,9 +285,6 @@ export const toolToggleSelect = (ticket: string, path: string): Promise<number> 
 
 export const toolActQuarantine = (ticket: string): Promise<BatchRecord> =>
   call<BatchRecord>("tool_act_quarantine", { ticket });
-
-export const toolDiscard = (ticket: string): Promise<void> =>
-  call<void>("tool_discard", { ticket }).then(() => undefined);
 
 /** Subscribe to tool session state transitions. */
 export const onToolState = (

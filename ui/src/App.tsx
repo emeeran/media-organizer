@@ -92,7 +92,7 @@ function fmtEta(sec: number): string {
   return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 }
 
-/** Progress label with %, files/sec + ETA, derived from the SSE event stream. */
+/** Progress label with %, files/sec + ETA, derived from the run://progress stream. */
 const PHASE_LABELS: Record<string, string> = {
   scanning: "Scanning",
   detecting: "Detecting",

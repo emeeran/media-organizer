@@ -18,6 +18,5 @@ pub enum ToolId {
     BadExtensions,
     BadNames,
     ExifRemover,
-    /// Descope candidate for 1.1 (ADR-11) — slot reserved for parity.
-    VideoOptimizer,
+    // Video Optimizer descoped from 1.0 (ADR-11); re-add here if revived.
 }

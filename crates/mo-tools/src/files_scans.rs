@@ -1,7 +1,7 @@
 //! SimilarVideos + clean/health tool wrappers (FR-44/45/50/51).
 //! All results convert to FlatEntry / DuplicateGroup — czkawka types never leak.
 
-use crate::params::{FlatEntry, ToolParams, ToolResults};
+use crate::params::{cancelled_err, epoch_to_iso, to_pathbufs, FlatEntry, ToolParams, ToolResults};
 use crossbeam_channel::Sender;
 use czkawka_core::common::model::{CheckingMethod, FileEntry as CzFileEntry};
 use czkawka_core::common::progress_data::ProgressData;
@@ -25,20 +25,8 @@ use czkawka_core::tools::similar_videos::{
 use czkawka_core::tools::temporary::{Temporary, TemporaryParameters};
 use mo_domain::item::{DuplicateGroup, Item};
 use mo_domain::model::{MediaKind, OrganizerError};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-
-fn to_pathbufs(dirs: &[String]) -> Vec<PathBuf> {
-    dirs.iter().map(PathBuf::from).collect()
-}
-
-fn cancelled_err() -> OrganizerError {
-    OrganizerError::ValidationFailed {
-        message: "cancelled".into(),
-        details: serde_json::Value::Null,
-    }
-}
 
 macro_rules! configure_common {
     ($tool:expr, $params:expr) => {
@@ -284,12 +272,6 @@ fn flat_of(e: &CzFileEntry) -> FlatEntry {
         size_bytes: e.size,
         modified_date: e.modified_date,
     }
-}
-
-fn epoch_to_iso(secs: u64) -> String {
-    chrono::DateTime::from_timestamp(secs as i64, 0)
-        .map(|dt| dt.to_rfc3339())
-        .unwrap_or_default()
 }
 
 // ---- SameMusic (FR-49) / BadNames (FR-51) / ExifRemover (FR-52) ---------- //

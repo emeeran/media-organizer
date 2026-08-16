@@ -27,8 +27,6 @@ pub enum SessionState {
 /// selection mutates through its own lock.
 pub struct ToolSession {
     pub ticket: String,
-    #[allow(dead_code)] // surfaced in future tool-specific actions (M7)
-    pub tool: ToolId,
     pub groups: Mutex<Vec<DuplicateGroup>>,
     pub flats: Mutex<Vec<mo_tools::FlatEntry>>,
     pub selection: Mutex<HashSet<String>>,
@@ -126,7 +124,6 @@ pub fn tool_scan(
     let stop = Arc::new(AtomicBool::new(false));
     let session = Arc::new(ToolSession {
         ticket: ticket.clone(),
-        tool,
         groups: Mutex::new(vec![]),
         flats: Mutex::new(vec![]),
         selection: Mutex::new(HashSet::new()),
@@ -275,7 +272,10 @@ pub fn tool_results(
     let (total_groups, group_previews): (usize, Vec<DuplicateGroupPreview>) = {
         let guard = s.groups.lock().unwrap();
         let n = guard.len();
-        let previews = guard.iter().map(group_preview_of).collect();
+        let previews = guard
+            .iter()
+            .map(|g| mo_runner::pipeline::group_preview(g, RetentionStrategy::Original, None))
+            .collect();
         (n, previews)
     };
     let (total_flats, flats): (usize, Vec<mo_tools::FlatEntry>) = {
@@ -297,32 +297,6 @@ pub fn tool_results(
         groups,
         flats,
     })
-}
-
-fn group_preview_of(g: &DuplicateGroup) -> DuplicateGroupPreview {
-    let keeper = elect_keeper(g, RetentionStrategy::Original, None);
-    DuplicateGroupPreview {
-        group_id: g.group_id.clone(),
-        fingerprint: g.signature.clone(),
-        member_paths: g.members.iter().map(|m| m.path.clone()).collect(),
-        keeper_path: keeper.path.clone(),
-        dupes: g
-            .members
-            .iter()
-            .filter(|m| m.path != keeper.path)
-            .map(|m| m.path.clone())
-            .collect(),
-        members: g
-            .members
-            .iter()
-            .map(|m| GroupMember {
-                path: m.path.clone(),
-                media_kind: m.media_kind,
-                size_bytes: m.size_bytes,
-                capture_date: m.capture_date.clone(),
-            })
-            .collect(),
-    }
 }
 
 #[derive(Deserialize)]

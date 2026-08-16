@@ -182,7 +182,9 @@ pub fn empty_dirs_run(
     sorted.sort_by_key(|d| std::cmp::Reverse(d.len()));
     for d in sorted {
         let is_empty = |p: &str| {
-            std::fs::read_dir(p).map(|mut rd| rd.next().is_none()).unwrap_or(false)
+            std::fs::read_dir(p)
+                .map(|mut rd| rd.next().is_none())
+                .unwrap_or(false)
         };
         if state.gateway.exists(&d) && is_empty(&d) && std::fs::remove_dir(&d).is_ok() {
             removed += 1;

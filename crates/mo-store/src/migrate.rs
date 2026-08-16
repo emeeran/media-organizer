@@ -65,9 +65,9 @@ mod manual_legacy_tests {
     use super::*;
     use crate::Store;
 
-    /// Manual verification (M2 gate) — works against any legacy DB, including
-    /// a real production one. Copies to temp first; the original is never
-    /// opened for write. Run: cargo test -p mo-store manual_legacy -- --nocapture
+    /// Verifies the migration path against any legacy DB, including a real
+    /// production one. Copies to temp first; the original is never opened
+    /// for write.
     #[test]
     fn manual_legacy_opens_reads_and_extends() {
         let home = std::env::var("HOME").unwrap_or_default();

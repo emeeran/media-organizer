@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // thumbnail_cache_dir lands in M5
 pub struct AppSettings {
     /// SQLite history file (CQ3, FR-36). Defaults to app-data dir; env
     /// override MEDIA_ORG_DB / legacy ~/.media-organizer/history.db handled

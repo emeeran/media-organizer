@@ -50,12 +50,21 @@ pub struct FlatEntry {
     pub modified_date: u64,
 }
 
-impl From<&czkawka_core::tools::duplicate::DuplicateEntry> for FlatEntry {
-    fn from(e: &czkawka_core::tools::duplicate::DuplicateEntry) -> Self {
-        Self {
-            path: e.path.to_string_lossy().to_string(),
-            size_bytes: e.size,
-            modified_date: e.modified_date,
-        }
+/// czkawka reports mtimes as epoch seconds; the domain model uses ISO strings.
+pub(crate) fn epoch_to_iso(secs: u64) -> String {
+    chrono::DateTime::from_timestamp(secs as i64, 0)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_default()
+}
+
+pub(crate) fn to_pathbufs(dirs: &[String]) -> Vec<std::path::PathBuf> {
+    dirs.iter().map(std::path::PathBuf::from).collect()
+}
+
+/// The error every scan returns when its stop flag fires (FR-54).
+pub(crate) fn cancelled_err() -> mo_domain::model::OrganizerError {
+    mo_domain::model::OrganizerError::ValidationFailed {
+        message: "cancelled".into(),
+        details: serde_json::Value::Null,
     }
 }

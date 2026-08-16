@@ -144,42 +144,12 @@ fn under_allowed_root(path: &Path, _root: &Path, allowed_roots: &[String]) -> bo
 ///
 /// Returns ops with the undo-safety snapshot (dest_size_at_exec /
 /// dest_fingerprint_at_exec) populated. Rollback is best-effort for
-/// already-applied moves. The gateway refuses to overwrite an existing
-/// destination (NFR-3).
+/// already-applied moves: applied ops are moved back to their sources in
+/// reverse seq order and the original error is surfaced. The gateway refuses
+/// to overwrite an existing destination (NFR-3).
 ///
 /// `on_progress(done, total)` is invoked after each applied move so the caller
 /// can surface live progress (events) during long batches.
-pub fn execute_batch<F: FnMut(u64, u64)>(
-    ops: &[Operation],
-    gateway: &dyn FilesystemGateway,
-    on_progress: &mut F,
-) -> Result<Vec<Operation>, OrganizerError> {
-    let mut ordered: Vec<Operation> = ops.to_vec();
-    ordered.sort_by_key(|a| a.seq);
-    let moves_total = ordered
-        .iter()
-        .filter(|o| o.kind == OperationKind::Move)
-        .count() as u64;
-    let mut moves_done: u64 = 0;
-    let mut applied: Vec<Operation> = Vec::new();
-    for op in ordered.iter_mut() {
-        if op.kind == OperationKind::Keep {
-            continue;
-        }
-        let dest = op.destination.clone().unwrap_or_default();
-        gateway.mv(&op.source, &dest)?;
-        op.dest_size_at_exec = Some(gateway.size(&dest));
-        op.dest_fingerprint_at_exec = Some(gateway.quick_fingerprint(&dest));
-        applied.push(op.clone());
-        moves_done += 1;
-        on_progress(moves_done, moves_total);
-    }
-    // On error: roll back already-applied ops in reverse seq order (FR-29).
-    // Implemented via catch around the loop — see execute_batch_inner.
-    Ok(ordered)
-}
-
-/// Like [`execute_batch`] but with rollback on the first gateway error (FR-29).
 pub fn execute_batch_atomic<F: FnMut(u64, u64)>(
     ops: &[Operation],
     gateway: &dyn FilesystemGateway,
