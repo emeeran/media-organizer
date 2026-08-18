@@ -90,6 +90,10 @@ export const discardRun = (id: string): Promise<void> =>
 export const undoLast = (): Promise<BatchRecord> =>
   call<BatchRecord>("undo_last");
 
+/** Undo a specific executed batch (FR-35). */
+export const undoBatch = (batchId: string): Promise<BatchRecord> =>
+  call<BatchRecord>("undo_batch", { batchId });
+
 export const listHistory = (
   limit = 50,
 ): Promise<{ batches: BatchRecord[]; total: number }> =>
@@ -156,6 +160,24 @@ export const convertRun = (
   quality = 90,
 ): Promise<OpStarted> => call<OpStarted>("convert_run", { paths, quality });
 
+// ---- Converter suite (FR-41 addendum: png↔jpg, heic→jpg) ---------------- //
+
+export type ConvertMode = "png-to-jpg" | "jpg-to-png" | "heic-to-jpg";
+
+export const convertGenericPreview = (
+  sourceTree: string,
+  mode: ConvertMode,
+): Promise<ConvertPreview> =>
+  call<ConvertPreview>("convert_generic_preview", { sourceTree, mode });
+
+export const convertGenericRun = (
+  paths: string[],
+  mode: ConvertMode,
+  quality = 90,
+  deleteOriginals = false,
+): Promise<OpStarted> =>
+  call<OpStarted>("convert_generic_run", { paths, mode, quality, deleteOriginals });
+
 /** Await an op's summary via the op://done event (background ops). */
 export const awaitOpDone = (
   opId: string,
@@ -179,6 +201,12 @@ export const emptyDirsPreview = (roots: string[]): Promise<EmptyDirsPreview> =>
 
 export const emptyDirsRun = (dirs: string[]): Promise<{ removed: number }> =>
   call<{ removed: number }>("empty_dirs_run", { dirs });
+
+/** Non-destructive EXIF strip: cleaned copies into outputDir (FR-52). */
+export const exifRemove = (
+  roots: string[],
+  outputDir: string,
+): Promise<OpStarted> => call<OpStarted>("exif_remove", { roots, outputDir });
 
 export const healthCheck = (roots: string[]): Promise<HealthReport> =>
   call<HealthReport>("health_check", { roots });
@@ -265,6 +293,7 @@ export interface SessionParams {
   minimal_file_size?: number;
   big_files_n?: number;
   sensitivity?: import("./types").RunConfig["sensitivity"];
+  allowed_extensions?: string[];
 }
 
 export type SelectionRule =
@@ -316,6 +345,59 @@ export interface OpStarted {
 
 export const opCancel = (opId: string): Promise<boolean> =>
   call<boolean>("op_cancel", { opId });
+
+/** Pause / resume a utility operation. Returns new paused state. */
+export const opPause = (opId: string, paused: boolean): Promise<boolean | null> =>
+  call<boolean | null>("op_pause", { opId, paused });
+
+/** Pause / resume a tool scan session. */
+export const toolPause = (ticket: string, paused: boolean): Promise<boolean | null> =>
+  call<boolean | null>("tool_pause", { ticket, paused });
+
+// ---- Renamer + MP3 tags -------------------------------------------------- //
+
+export interface RenameOp {
+  path: string;
+  new_name: string;
+  note?: string;
+}
+
+export interface RenameTags {
+  title?: string;
+  author?: string;
+  edition?: string;
+}
+
+export const renamePreview = (
+  roots: string[],
+  pattern: string,
+  extensions?: string[],
+  tags?: Record<string, RenameTags>,
+): Promise<{ count: number; renames: RenameOp[] }> =>
+  call<{ count: number; renames: RenameOp[] }>("rename_preview", {
+    roots,
+    pattern,
+    extensions,
+    tags,
+  });
+
+export const renameRun = (renames: RenameOp[]): Promise<OpStarted> =>
+  call<OpStarted>("rename_run", { renames });
+
+export interface Mp3Tags {
+  path: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  track?: number;
+}
+
+export const mp3List = (roots: string[]): Promise<{ count: number; files: Mp3Tags[] }> =>
+  call<{ count: number; files: Mp3Tags[] }>("mp3_list", { roots });
+
+export const mp3SetTags = (
+  edits: { path: string; title?: string; artist?: string; album?: string }[],
+): Promise<OpStarted> => call<OpStarted>("mp3_set_tags", { edits });
 
 export interface OpProgress {
   op_id: string;
