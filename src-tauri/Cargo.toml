@@ -29,3 +29,4 @@ uuid = { workspace = true }
 image = { workspace = true }
 crossbeam-channel = { workspace = true }
 czkawka_core = { workspace = true }
+id3 = "1.17.1"

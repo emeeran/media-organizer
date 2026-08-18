@@ -23,6 +23,23 @@ export interface RunConfig {
   rename_custom_name?: string;
   run_mode?: RunMode;
   sensitivity?: Sensitivity;
+  // Mirrors the full Rust RunConfig (mo-domain/model.rs) — required fields
+  // on the wire; the UI always sends the calibrated defaults unless a form
+  // patches them.
+  photo_formats?: string[];
+  video_formats?: string[];
+  raw_formats?: string[];
+  sidecar_formats?: string[];
+  exclude_dupes_found?: boolean;
+  sidecar_relocation?: boolean;
+  dupes_found_dir?: string;
+  photo_phash_threshold?: number;
+  photo_ahash_threshold?: number;
+  photo_histogram_correlation?: number;
+  video_duration_tolerance?: number;
+  video_keyframe_match_ratio?: number;
+  video_keyframe_sample_count?: number;
+  video_color_histogram_correlation?: number;
 }
 
 export interface Operation {

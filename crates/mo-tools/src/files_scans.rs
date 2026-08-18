@@ -360,10 +360,12 @@ pub fn scan_bad_names(
 
 /// Non-destructive EXIF removal (FR-52): writes stripped copies into
 /// `output_dir`; originals are never mutated. Returns the written paths.
+/// `progress` (if given) receives (done, total) per file for live UI.
 pub fn exif_remover_non_destructive(
     params: &ToolParams,
     output_dir: &std::path::Path,
     stop_flag: &Arc<AtomicBool>,
+    progress: Option<&dyn Fn(u64, u64)>,
 ) -> Result<Vec<String>, OrganizerError> {
     let mut tool = ExifRemover::new(ExifRemoverParameters::new(vec![]));
     tool.set_included_paths(to_pathbufs(&params.included_directories));
@@ -405,6 +407,9 @@ pub fn exif_remover_non_destructive(
                 details: serde_json::Value::Null,
             })?;
             written.push(dest.to_string_lossy().to_string());
+            if let Some(cb) = progress {
+                cb(written.len() as u64, 0);
+            }
         }
     }
     Ok(written)

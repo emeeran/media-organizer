@@ -29,3 +29,5 @@ backend/bin/
 src-tauri/binaries/
 /target
 /src-tauri/target
+media/ (source photos — copies live in ui/public)
+/media/
