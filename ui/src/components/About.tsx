@@ -31,7 +31,7 @@ export default function About() {
       </dl>
 
       <div className="dedication">
-        <p className="dedication-line">Dedicated to Tariq Al Fayyad</p>
+        <p className="dedication-line">Dedicated to Tariq Al Fayad</p>
         <p className="production">A Dawnstar Production</p>
       </div>
     </section>

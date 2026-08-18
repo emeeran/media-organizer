@@ -31,6 +31,7 @@ pub struct ToolSession {
     pub flats: Mutex<Vec<mo_tools::FlatEntry>>,
     pub selection: Mutex<HashSet<String>>,
     pub stop: Arc<AtomicBool>,
+    pub pause: Arc<AtomicBool>,
     pub state: Mutex<SessionState>,
 }
 
@@ -94,6 +95,10 @@ pub struct SessionParams {
     pub big_files_n: Option<u64>,
     #[serde(default)]
     pub sensitivity: Option<Sensitivity>,
+    /// Optional extension allowlist ("jpg,png"); honored by the duplicate
+    /// and similar-image finders.
+    #[serde(default)]
+    pub allowed_extensions: Vec<String>,
 }
 
 fn to_tool_params(p: &SessionParams) -> ToolParams {
@@ -101,7 +106,12 @@ fn to_tool_params(p: &SessionParams) -> ToolParams {
         included_directories: p.included_directories.clone(),
         excluded_directories: p.excluded_directories.clone(),
         reference_directories: p.reference_directories.clone(),
-        allowed_extensions: vec![],
+        allowed_extensions: p
+            .allowed_extensions
+            .iter()
+            .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect(),
         minimal_file_size: p.minimal_file_size,
         big_files_n: p.big_files_n,
         sensitivity: p.sensitivity,
@@ -132,6 +142,7 @@ pub fn tool_scan(
         flats: Mutex::new(vec![]),
         selection: Mutex::new(HashSet::new()),
         stop: stop.clone(),
+        pause: Arc::new(AtomicBool::new(false)),
         state: Mutex::new(SessionState::Running),
     });
     state.tools.insert(session.clone());
@@ -148,7 +159,8 @@ pub fn tool_scan(
     let ticket_task = ticket.clone();
     let progress_tx = crate::progress_bridge::spawn_bridge(&app, &ticket, "scan");
     std::thread::spawn(move || {
-        let result = run_tool(&inner, tool, &tool_params, &stop, Some(&progress_tx));
+        let pause = session.pause.clone();
+        let result = run_tool(&inner, tool, &tool_params, &stop, &pause, Some(&progress_tx));
         let mut s = session.state.lock().unwrap();
         match result {
             Ok((groups, flats)) => {
@@ -196,6 +208,7 @@ fn run_tool(
     tool: ToolId,
     params: &ToolParams,
     stop: &Arc<AtomicBool>,
+    pause_flag: &Arc<AtomicBool>,
     progress: Option<&ProgressSender>,
 ) -> Result<(Vec<DuplicateGroup>, Vec<mo_tools::FlatEntry>), OrganizerError> {
     use ToolId::*;
@@ -259,15 +272,22 @@ fn run_tool(
             mo_tools::scan_invalid_symlinks(params, stop, progress)?,
         ),
         BrokenFiles => (vec![], mo_tools::scan_broken_files(params, stop, progress)?),
-        BadExtensions | BadNames => (
+        BadExtensions => (
             vec![],
             mo_tools::scan_bad_extensions(params, stop, progress)?,
         ),
+        BadNames => (vec![], mo_tools::scan_bad_names(params, stop, progress)?),
         BigFiles => (vec![], mo_tools::scan_big_files(params, stop, progress)?),
     };
     // EXIF-enrich grouped members (keeper election uses capture dates).
     for g in &mut groups {
         for m in &mut g.members {
+            // Pause gate between stages/items (tool_pause command).
+            while pause_flag.load(std::sync::atomic::Ordering::Relaxed)
+                && !stop.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
             let meta = inner.metadata.read(&m.path, m.media_kind);
             m.capture_date = meta.capture_date;
         }
@@ -284,6 +304,23 @@ pub fn tool_stop(state: State<'_, Arc<AppStateInner>>, ticket: String) -> bool {
         }
         None => false,
     }
+}
+
+/// Pause or resume a running tool scan. The scan loops block between items
+/// while paused (same semantics as op_pause for utility operations).
+#[tauri::command]
+pub fn tool_pause(
+    state: State<'_, Arc<AppStateInner>>,
+    ticket: String,
+    paused: bool,
+) -> Option<bool> {
+    state
+        .tools
+        .get(&ticket)
+        .map(|s| {
+            s.pause.store(paused, std::sync::atomic::Ordering::Relaxed);
+            paused
+        })
 }
 
 #[derive(Serialize)]

@@ -61,7 +61,7 @@ pub fn convert_run(
     let total = paths.len() as u64;
     let count = paths.len();
     std::thread::spawn(move || {
-        let result = convert_all(&paths, quality, delete, &handle.stop, &app2, &op_id2, total);
+        let result = convert_all(&paths, quality, delete, &handle.stop, &handle, &app2, &op_id2, total);
         inner.ops.finish(&op_id2);
         let _ = app2.emit(
             "op://done",
@@ -71,11 +71,13 @@ pub fn convert_run(
     Ok(serde_json::json!({ "op_id": op_id, "total": count }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn convert_all(
     paths: &[String],
     quality: u8,
     delete: bool,
     stop: &std::sync::atomic::AtomicBool,
+    handle: &std::sync::Arc<crate::progress_bridge::OpHandle>,
     app: &AppHandle,
     op_id: &str,
     total: u64,
@@ -88,6 +90,7 @@ fn convert_all(
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }
+        handle.wait_if_paused();
         crate::progress_bridge::emit_op_progress(
             app,
             op_id,
@@ -149,6 +152,200 @@ fn convert_all(
         }));
     }
     serde_json::json!({ "converted": converted, "failed": failed, "results": results })
+}
+
+/// Conversion modes for `convert_generic` (FR-41 addendum: converter suite).
+/// - `png-to-jpg` / `jpg-to-png`: pure `image`-crate round-trips.
+/// - `heic-to-jpg`: HEIF/HEIC needs a codec the `image` crate lacks —
+///   shell out to ffmpeg (bundle dependency, same as video thumbnails).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConvertMode {
+    PngToJpg,
+    JpgToPng,
+    HeicToJpg,
+}
+
+impl ConvertMode {
+    fn source_ext(&self) -> &'static str {
+        match self {
+            ConvertMode::PngToJpg => "png",
+            ConvertMode::JpgToPng => "jpg",
+            ConvertMode::HeicToJpg => "heic",
+        }
+    }
+    fn dest_ext(&self) -> &'static str {
+        match self {
+            ConvertMode::PngToJpg | ConvertMode::HeicToJpg => "jpg",
+            ConvertMode::JpgToPng => "png",
+        }
+    }
+}
+
+/// Preview convertible sources for a mode under a folder (recursive; no side
+/// effects). `jpg` matches `.jpg`/`.jpeg` for the reverse direction.
+#[tauri::command]
+pub fn convert_generic_preview(
+    state: State<'_, Arc<AppStateInner>>,
+    source_tree: String,
+    mode: ConvertMode,
+) -> Result<serde_json::Value, serde_json::Value> {
+    ensure_allowed(
+        std::slice::from_ref(&source_tree),
+        &state.settings.allowed_roots,
+    )
+    .map_err(|e| api_err(&e))?;
+    let src_ext = mode.source_ext();
+    let mut paths = Vec::new();
+    let mut stack = vec![source_tree];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.filter_map(|e| e.ok()) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                stack.push(entry.path().to_string_lossy().to_string());
+            } else {
+                let lower = name.to_lowercase();
+                let matches = if src_ext == "jpg" {
+                    lower.ends_with(".jpg") || lower.ends_with(".jpeg")
+                } else {
+                    lower.ends_with(&format!(".{src_ext}"))
+                };
+                if matches {
+                    paths.push(entry.path().to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    Ok(serde_json::json!({ "count": paths.len(), "paths": paths }))
+}
+
+/// Convert one HEIC to JPG via ffmpeg. Returns the written bytes count.
+fn heic_to_jpg_ffmpeg(src: &std::path::Path, dest: &std::path::Path, quality: u8) -> Result<u64, String> {
+    // ffmpeg maps its `-q:v` (2–31, lower is better) from jpeg quality
+    // (1–100, higher is better) approximately as q = 31 - q100 * 29 / 99.
+    let q = (2.0 + (100.0 - quality as f32) * 29.0 / 99.0).round().clamp(2.0, 31.0) as i32;
+    let out = std::process::Command::new("ffmpeg")
+        .arg("-y")
+        .arg("-loglevel").arg("error")
+        .arg("-i").arg(src)
+        .arg("-q:v").arg(q.to_string())
+        .arg("-f").arg("image2")
+        .arg(dest)
+        .output()
+        .map_err(|e| format!("ffmpeg spawn failed: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("ffmpeg failed: {}", stderr.trim()));
+    }
+    Ok(std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0))
+}
+
+/// Generic batch converter (FR-41 addendum): png→jpg, jpg→png, heic→jpg.
+/// Same op scaffolding as `convert_run` (progress + cancel + op://done).
+#[tauri::command]
+pub fn convert_generic_run(
+    app: AppHandle,
+    state: State<'_, Arc<AppStateInner>>,
+    paths: Vec<String>,
+    mode: ConvertMode,
+    quality: Option<u8>,
+    delete_originals: Option<bool>,
+) -> Result<serde_json::Value, serde_json::Value> {
+    ensure_allowed(&paths, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
+    let quality = quality.unwrap_or(90).clamp(1, 100);
+    let delete = delete_originals.unwrap_or(false);
+    let op_id = format!("convert-{}", uuid::Uuid::new_v4());
+    let handle = state.ops.register(&op_id, "converting");
+    let inner: Arc<AppStateInner> = state.inner().clone();
+    let app2 = app.clone();
+    let op_id2 = op_id.clone();
+    let total = paths.len() as u64;
+    std::thread::spawn(move || {
+        let mut converted = 0usize;
+        let mut failed = 0usize;
+        let mut results = Vec::new();
+        let mut last_emit = std::time::Instant::now();
+        let dest_ext = mode.dest_ext();
+        for (i, path) in paths.iter().enumerate() {
+            if handle.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            handle.wait_if_paused();
+            crate::progress_bridge::emit_op_progress(
+                &app2, &op_id2, "converting", i as u64, total, &mut last_emit,
+            );
+            let p = std::path::Path::new(path);
+            let stem = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let dest = p
+                .parent()
+                .unwrap_or(std::path::Path::new(""))
+                .join(format!("{stem}.{dest_ext}"));
+            if dest.exists() {
+                failed += 1;
+                results.push(serde_json::json!({"source": path, "error": "destination exists"}));
+                continue;
+            }
+            let conv: Result<(), String> = match mode {
+                ConvertMode::HeicToJpg => heic_to_jpg_ffmpeg(p, &dest, quality).map(|_| ()),
+                ConvertMode::PngToJpg => image::open(p)
+                    .map_err(|e| e.to_string())
+                    .and_then(|img| {
+                        let mut buf = Vec::new();
+                        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
+                        img.write_with_encoder(enc)
+                            .map_err(|e| e.to_string())
+                            .map(|_| buf)
+                    })
+                    .and_then(|buf| std::fs::write(&dest, buf).map_err(|e| e.to_string())),
+                ConvertMode::JpgToPng => image::open(p)
+                    .map_err(|e| e.to_string())
+                    .and_then(|img| {
+                        let mut buf = Vec::new();
+                        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                            .map_err(|e| e.to_string())
+                            .map(|_| buf)
+                    })
+                    .and_then(|buf| std::fs::write(&dest, buf).map_err(|e| e.to_string())),
+            };
+            match conv {
+                Err(e) => {
+                    failed += 1;
+                    results.push(serde_json::json!({"source": path, "error": e}));
+                }
+                Ok(()) => {
+                    // Verify-then-delete (matches convert_run's ordering).
+                    if delete
+                        && dest.exists()
+                        && std::fs::metadata(&dest)
+                            .map(|m| m.len() > 0)
+                            .unwrap_or(false)
+                    {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    converted += 1;
+                    results.push(serde_json::json!({
+                        "source": path,
+                        "jpg": dest.to_string_lossy().to_string(),
+                    }));
+                }
+            }
+        }
+        inner.ops.finish(&op_id2);
+        let _ = app2.emit(
+            "op://done",
+            serde_json::json!({
+                "op_id": op_id2,
+                "summary": { "converted": converted, "failed": failed, "results": results }
+            }),
+        );
+    });
+    Ok(serde_json::json!({ "op_id": op_id }))
 }
 
 /// Preview renames per a sanitize style (#11).
@@ -214,6 +411,7 @@ pub fn sanitize_run(
             if handle.stop.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
             }
+            handle.wait_if_paused();
             crate::progress_bridge::emit_op_progress(
                 &app2,
                 &op_id2,
@@ -253,27 +451,56 @@ pub fn sanitize_run(
 }
 
 /// Remove empty directories (leaves-with-first ordering so nested empties go).
+/// Runs as a cancellable op with per-dir `op://progress` (re-checks emptiness
+/// at delete time — a directory that gained a file since preview is skipped).
 #[tauri::command]
 pub fn empty_dirs_run(
+    app: AppHandle,
     state: State<'_, Arc<AppStateInner>>,
     dirs: Vec<String>,
 ) -> Result<serde_json::Value, serde_json::Value> {
     ensure_allowed(&dirs, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
-    let mut removed = 0usize;
-    // Longest-path first so children vanish before parents.
-    let mut sorted = dirs;
-    sorted.sort_by_key(|d| std::cmp::Reverse(d.len()));
-    for d in sorted {
-        let is_empty = |p: &str| {
-            std::fs::read_dir(p)
-                .map(|mut rd| rd.next().is_none())
-                .unwrap_or(false)
-        };
-        if state.gateway.exists(&d) && is_empty(&d) && std::fs::remove_dir(&d).is_ok() {
-            removed += 1;
+    let op_id = format!("empty-dirs-{}", uuid::Uuid::new_v4());
+    let handle = state.ops.register(&op_id, "removing empty dirs");
+    let inner: Arc<AppStateInner> = state.inner().clone();
+    let app2 = app.clone();
+    let op_id2 = op_id.clone();
+    std::thread::spawn(move || {
+        let mut removed = 0usize;
+        // Longest-path first so children vanish before parents.
+        let mut sorted = dirs;
+        sorted.sort_by_key(|d| std::cmp::Reverse(d.len()));
+        let total = sorted.len() as u64;
+        let mut last_emit = std::time::Instant::now();
+        for (i, d) in sorted.into_iter().enumerate() {
+            if handle.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            handle.wait_if_paused();
+            crate::progress_bridge::emit_op_progress(
+                &app2,
+                &op_id2,
+                "removing empty dirs",
+                i as u64,
+                total,
+                &mut last_emit,
+            );
+            let is_empty = |p: &str| {
+                std::fs::read_dir(p)
+                    .map(|mut rd| rd.next().is_none())
+                    .unwrap_or(false)
+            };
+            if inner.gateway.exists(&d) && is_empty(&d) && std::fs::remove_dir(&d).is_ok() {
+                removed += 1;
+            }
         }
-    }
-    Ok(serde_json::json!({ "removed": removed }))
+        inner.ops.finish(&op_id2);
+        let _ = app2.emit(
+            "op://done",
+            serde_json::json!({"op_id": op_id2, "summary": {"removed": removed}}),
+        );
+    });
+    Ok(serde_json::json!({ "op_id": op_id }))
 }
 
 /// Non-destructive EXIF strip into an output folder (FR-52).
@@ -297,10 +524,34 @@ pub fn exif_remove(
             included_directories: roots,
             ..Default::default()
         };
+        // Live per-file progress (total unknown until the walk finishes —
+        // the status bar renders count-only when total is 0). Doubles as the
+        // pause gate: the scan loop calls this per file, so it blocks here
+        // while paused.
+        let last_emit = std::sync::Mutex::new(std::time::Instant::now());
+        let pause_flag = handle.pause.clone();
+        let stop_flag = handle.stop.clone();
+        let app3 = app2.clone();
+        let op_id3 = op_id2.clone();
+        let progress_cb = move |done: u64, total: u64| {
+            while pause_flag.load(std::sync::atomic::Ordering::Relaxed)
+                && !stop_flag.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            let mut le = match last_emit.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            crate::progress_bridge::emit_op_progress(
+                &app3, &op_id3, "stripping EXIF", done, total, &mut le,
+            );
+        };
         let written = mo_tools::files_scans::exif_remover_non_destructive(
             &params,
             std::path::Path::new(&output_dir),
             &handle.stop,
+            Some(&progress_cb),
         );
         inner.ops.finish(&op_id2);
         let _ = app2.emit(
@@ -315,6 +566,16 @@ pub fn exif_remove(
         );
     });
     Ok(serde_json::json!({ "op_id": op_id }))
+}
+
+/// Pause or resume a registered operation (op:// or tool ticket id).
+#[tauri::command]
+pub fn op_pause(
+    state: State<'_, Arc<AppStateInner>>,
+    op_id: String,
+    paused: bool,
+) -> Result<Option<bool>, serde_json::Value> {
+    Ok(state.ops.set_paused(&op_id, paused))
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]

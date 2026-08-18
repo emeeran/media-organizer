@@ -13,6 +13,8 @@ mod settings;
 mod thumbnail;
 mod tool_sessions;
 mod utilities;
+mod renamer;
+mod mp3;
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -95,6 +97,7 @@ pub fn run() {
             commands::empty_dirs_preview,
             tool_sessions::tool_scan,
             tool_sessions::tool_stop,
+            tool_sessions::tool_pause,
             tool_sessions::tool_results,
             tool_sessions::tool_selection_apply,
             tool_sessions::tool_toggle_select,
@@ -102,6 +105,8 @@ pub fn run() {
             tool_sessions::tool_discard,
             utilities::convert_preview,
             utilities::convert_run,
+            utilities::convert_generic_preview,
+            utilities::convert_generic_run,
             utilities::sanitize_preview,
             utilities::sanitize_run,
             utilities::empty_dirs_run,
@@ -109,6 +114,11 @@ pub fn run() {
             utilities::get_schedule,
             utilities::put_schedule,
             utilities::op_cancel,
+            utilities::op_pause,
+            renamer::rename_preview,
+            renamer::rename_run,
+            mp3::mp3_list,
+            mp3::mp3_set_tags,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

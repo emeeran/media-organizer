@@ -1,6 +1,7 @@
 import { memo } from "react";
 import type { RunPreview } from "../types";
 import { basename, humanSize, formatDate } from "../format";
+import Icon from "./common/Icon";
 
 
 
@@ -37,7 +38,7 @@ function MovePlan({ preview }: Props) {
             <ul className="moveplan">
               {keeper && (
                 <li className="mp-row keeper">
-                  <span className="mp-badge" title="Keeper">★</span>
+                  <span className="mp-badge" title="Keeper"><Icon name="star-filled" size={10} /></span>
                   <span className="mp-name" title={keeper.path}>
                     {basename(keeper.path)}
                   </span>

@@ -116,11 +116,12 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "crossbeam-channel",
  "czkawka_core",
+ "id3",
  "image",
  "log",
  "mo-domain",
@@ -2562,6 +2563,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "id3"
+version = "1.17.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24993fcabcbc07c8ac076a8e62db8593d1a5c4dbe81d57e531d2b7cb7f737380"
+dependencies = [
+ "bitflags 2.13.1",
+ "byteorder",
+ "flate2",
+]
+
+[[package]]
 name = "ident_case"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3537,7 +3549,7 @@ dependencies = [
 
 [[package]]
 name = "mo-domain"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3548,7 +3560,7 @@ dependencies = [
 
 [[package]]
 name = "mo-media"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "image",
@@ -3561,7 +3573,7 @@ dependencies = [
 
 [[package]]
 name = "mo-runner"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "mo-domain",
@@ -3576,7 +3588,7 @@ dependencies = [
 
 [[package]]
 name = "mo-store"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "log",
@@ -3590,7 +3602,7 @@ dependencies = [
 
 [[package]]
 name = "mo-tools"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "crossbeam-channel",

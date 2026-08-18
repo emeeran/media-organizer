@@ -12,11 +12,25 @@ use tauri::{AppHandle, Emitter};
 /// Minimum interval between emitted progress events per operation.
 const EMIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// A live, cancellable operation: the stop flag plus a display label.
+/// A live, cancellable, pausable operation: the stop + pause flags plus a
+/// display label.
 #[allow(dead_code)] // label kept for debugging/future op introspection
 pub struct OpHandle {
     pub stop: Arc<AtomicBool>,
+    pub pause: Arc<AtomicBool>,
     pub label: String,
+}
+
+impl OpHandle {
+    /// Block while paused (cheap spin with sleep). Returns early when
+    /// cancelled so a paused op can still be stopped.
+    pub fn wait_if_paused(&self) {
+        while self.pause.load(std::sync::atomic::Ordering::Relaxed)
+            && !self.stop.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+    }
 }
 
 /// Registry of cancellable operations keyed by op id (tool tickets, op ids).
@@ -33,6 +47,7 @@ impl OpRegistry {
     pub fn register(&self, id: &str, label: &str) -> Arc<OpHandle> {
         let handle = Arc::new(OpHandle {
             stop: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
             label: label.to_string(),
         });
         self.ops
@@ -50,6 +65,14 @@ impl OpRegistry {
             }
             None => false,
         }
+    }
+
+    /// Set pause state; returns Some(paused) when the op exists.
+    pub fn set_paused(&self, id: &str, paused: bool) -> Option<bool> {
+        self.ops.lock().unwrap().get(id).map(|h| {
+            h.pause.store(paused, std::sync::atomic::Ordering::Relaxed);
+            paused
+        })
     }
 
     pub fn finish(&self, id: &str) {
