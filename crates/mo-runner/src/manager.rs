@@ -41,6 +41,24 @@ impl RunManager {
         }
     }
 
+    /// Signal every live run to stop (app shutdown) — the drain used to skip
+    /// runs entirely, the one path that actually moves files, so quitting
+    /// mid-execute killed the process mid-batch.
+    pub fn cancel_all(&self) -> usize {
+        let runs: Vec<Arc<RunSnapshot>> = self.runs.lock().unwrap().values().cloned().collect();
+        for r in &runs {
+            r.cancel_requested
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        runs.len()
+    }
+
+    /// Live (registered, not yet dropped) runs — the shutdown drain's wait
+    /// predicate includes this.
+    pub fn live_count(&self) -> usize {
+        self.runs.lock().unwrap().len()
+    }
+
     /// Register a run and spawn its pipeline (organize-only in M3; detection
     /// stages arrive in M4/M5). `deps` and `sink` are moved onto the task.
     pub fn submit<F, Fut>(&self, run_id: &str, config: RunConfig, drive: F) -> Arc<RunSnapshot>
@@ -85,24 +103,51 @@ pub fn set_spawn_hook(f: SpawnFn) {
     *SPAWN_HOOK.lock().unwrap() = Some(f);
 }
 
-fn tauri_async_spawn(mut fut: BoxFuture) {
+fn tauri_async_spawn(fut: BoxFuture) {
     let hook = SPAWN_HOOK.lock().unwrap();
     match *hook {
         Some(spawn) => spawn(fut),
         None => {
             drop(hook);
-            std::thread::spawn(move || {
-                // No async runtime in tests: poll the future to completion
-                // with a noop waker (pipeline futures are eager/blocking).
-                let waker = std::task::Waker::noop();
-                let mut cx = std::task::Context::from_waker(waker);
-                let mut fut = fut.as_mut();
-                while std::future::Future::poll(fut.as_mut(), &mut cx).is_pending() {
-                    // busy-poll: our futures only return Pending from nested
-                    // awaits that resolve immediately in this executor
-                    continue;
-                }
-            });
+            std::thread::spawn(move || block_on(fut));
+        }
+    }
+}
+
+/// Minimal std-only executor for the no-runtime path (tests, non-Tauri
+/// binaries). The old noop-waker busy-poll burned a full core per pending
+/// future; this parks the thread and is woken by the future's real waker.
+fn block_on(mut fut: BoxFuture) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Wake, Waker};
+
+    /// Wakes the executor thread. `thread::park`/`unpark` only pair on the
+    /// SAME thread, and `wake` runs on whichever thread the future was woken
+    /// from — so the executor's handle must be captured up front.
+    struct Parker {
+        unparker: std::thread::Thread,
+        flagged: AtomicBool,
+    }
+    impl Wake for Parker {
+        fn wake(self: Arc<Self>) {
+            // Flag first so a wake landing before park isn't lost.
+            self.flagged.store(true, Ordering::Release);
+            self.unparker.unpark();
+        }
+    }
+
+    let parked = Arc::new(Parker {
+        unparker: std::thread::current(),
+        flagged: AtomicBool::new(false),
+    });
+    let waker = Waker::from(parked.clone());
+    let mut cx = std::task::Context::from_waker(&waker);
+    loop {
+        if fut.as_mut().poll(&mut cx).is_ready() {
+            return;
+        }
+        while !parked.flagged.swap(false, Ordering::Acquire) {
+            std::thread::park();
         }
     }
 }
@@ -168,6 +213,7 @@ pub fn replan(
         .collect();
     let summary = pipeline::build_summary(&items, &groups, &operations, &config);
     deps.store
+        .lock()
         .persist_preview(run_id, &group_previews, &operations)?;
     let preview = RunPreview {
         run_id: run_id.into(),
@@ -180,7 +226,7 @@ pub fn replan(
         operations,
         summary,
     };
-    deps.store.set_preview(run_id, &preview)?;
+    deps.store.lock().set_preview(run_id, &preview)?;
     *snap.preview.lock().unwrap() = Some(preview.clone());
     Ok(preview)
 }
@@ -203,4 +249,57 @@ pub fn validate_overrides(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A future that goes Pending once, hands its waker out, and completes on
+    /// the next poll — the shape that used to spin a core forever under the
+    /// noop-waker executor.
+    #[test]
+    fn block_on_parks_until_woken() {
+        struct Shared {
+            waker: Mutex<Option<std::task::Waker>>,
+            ready: AtomicBool,
+        }
+        let shared = Arc::new(Shared {
+            waker: Mutex::new(None),
+            ready: AtomicBool::new(false),
+        });
+        let fut_shared = shared.clone();
+        let fut: BoxFuture = Box::pin(async move {
+            std::future::poll_fn(move |cx| {
+                if fut_shared.ready.load(Ordering::Acquire) {
+                    std::task::Poll::Ready(())
+                } else {
+                    *fut_shared.waker.lock().unwrap() = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            })
+            .await
+        });
+        let wake_shared = shared.clone();
+        let handle = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(w) = wake_shared.waker.lock().unwrap().take() {
+                    wake_shared.ready.store(true, Ordering::Release);
+                    w.wake();
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "waker never handed out"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        // Returns (rather than hanging or spinning) only if the executor
+        // parks and wakes correctly.
+        block_on(fut);
+        handle.join().unwrap();
+    }
 }

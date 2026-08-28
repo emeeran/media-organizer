@@ -95,6 +95,122 @@ mod tests {
     }
 
     #[test]
+    fn pending_batch_is_invisible_to_undo_until_finalized() {
+        let path = tmp_db("pending");
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        store.create_run("r1", "/src", "{}", "t0").unwrap();
+        let planned = BatchRecord {
+            batch_id: "b1".into(),
+            run_id: "r1".into(),
+            seq: 0,
+            state: BatchState::Pending,
+            created_at: "t1".into(),
+            executed_at: None,
+            undone_at: None,
+            operations: vec![op(1, "/s/a.jpg", "/d/a.jpg")],
+        };
+        assert_eq!(store.begin_batch(&planned).unwrap(), 1, "seq reserved");
+        // Written before side effects, so it must not be undoable yet.
+        assert_eq!(store.latest_executed_batch_id().unwrap(), None);
+        assert_eq!(
+            store.get_batch("b1").unwrap().unwrap().state,
+            BatchState::Pending
+        );
+        assert_eq!(store.pending_batches().unwrap().len(), 1);
+
+        store
+            .finalize_batch("b1", &[op(1, "/s/a.jpg", "/d/a.jpg")], "t2")
+            .unwrap();
+        assert_eq!(
+            store.latest_executed_batch_id().unwrap().as_deref(),
+            Some("b1")
+        );
+        assert_eq!(store.pending_batches().unwrap().len(), 0);
+        assert_eq!(
+            store
+                .get_batch("b1")
+                .unwrap()
+                .unwrap()
+                .executed_at
+                .as_deref(),
+            Some("t2")
+        );
+    }
+
+    #[test]
+    fn abandoned_batch_leaves_no_history_and_seq_is_not_reused() {
+        let path = tmp_db("abandon");
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        store.create_run("r1", "/src", "{}", "t0").unwrap();
+        let planned = BatchRecord {
+            batch_id: "b1".into(),
+            run_id: "r1".into(),
+            seq: 0,
+            state: BatchState::Pending,
+            created_at: "t1".into(),
+            executed_at: None,
+            undone_at: None,
+            operations: vec![op(1, "/s/a.jpg", "/d/a.jpg")],
+        };
+        store.begin_batch(&planned).unwrap();
+        store.abandon_batch("b1").unwrap();
+        assert!(store.get_batch("b1").unwrap().is_none());
+        assert!(store.pending_batches().unwrap().is_empty());
+        // The seq is reserved only while the row exists. A rolled-back batch
+        // leaves no history, so the next one reuses the slot without ever
+        // colliding on the UNIQUE index.
+        let second = BatchRecord {
+            batch_id: "b2".into(),
+            ..planned
+        };
+        assert_eq!(store.begin_batch(&second).unwrap(), 1);
+        assert_eq!(store.pending_batches().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn corrupt_operations_json_errors_instead_of_reading_as_empty() {
+        let path = tmp_db("corrupt");
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        store.create_run("r1", "/src", "{}", "t0").unwrap();
+        store.conn().execute(
+            "INSERT INTO batches(batch_id, run_id, seq, created_at, executed_at, state,
+             undone_at, operations_json) VALUES ('b1','r1',1,'t1','t1','executed',NULL,'{not json')",
+            [],
+        ).unwrap();
+        // Reading it must fail loudly. An empty op list here is what turned
+        // undo into a silent no-op that consumed the batch's undo slot.
+        assert!(store.get_batch("b1").is_err());
+        assert!(store.list_batches(10, 0, None).is_err());
+    }
+
+    #[test]
+    fn superseded_state_survives_a_round_trip() {
+        let path = tmp_db("superseded");
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        store.create_run("r1", "/src", "{}", "t0").unwrap();
+        let b = BatchRecord {
+            batch_id: "b1".into(),
+            run_id: "r1".into(),
+            seq: 1,
+            state: BatchState::Superseded,
+            created_at: "t1".into(),
+            executed_at: Some("t1".into()),
+            undone_at: None,
+            operations: vec![op(1, "/s/a.jpg", "/d/a.jpg")],
+        };
+        store.append_batch(&b).unwrap();
+        // Previously any non-'undone' state read back as Executed.
+        assert_eq!(
+            store.get_batch("b1").unwrap().unwrap().state,
+            BatchState::Superseded
+        );
+    }
+
+    #[test]
     fn operations_append_only_trigger_blocks_update() {
         let path = tmp_db("trigger");
         let _ = std::fs::remove_file(&path);

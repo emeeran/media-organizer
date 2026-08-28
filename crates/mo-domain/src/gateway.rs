@@ -15,9 +15,13 @@ pub trait MetadataReader: Send + Sync {
 pub trait FilesystemGateway: Send + Sync {
     fn mv(&self, source: &str, destination: &str) -> Result<(), super::model::OrganizerError>;
     fn exists(&self, path: &str) -> bool;
-    fn size(&self, path: &str) -> u64;
-    /// Size + partial hash, for FR-35 undo-safety refusal.
-    fn quick_fingerprint(&self, path: &str) -> String;
+    /// `None` when the size could not be read. Callers that snapshot this for
+    /// later comparison must treat `None` as "unknown", never as `0` — a
+    /// transient read error recorded as zero poisons the check forever.
+    fn size(&self, path: &str) -> Option<u64>;
+    /// Size + partial hash, for FR-35 undo-safety refusal. `None` when the file
+    /// could not be read at all.
+    fn quick_fingerprint(&self, path: &str) -> Option<String>;
     /// Companion/sidecar discovery (FR-27).
     fn list_dir(&self, path: &str) -> Vec<String>;
     /// (dir, names) pairs (FR-1).

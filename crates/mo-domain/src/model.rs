@@ -104,6 +104,15 @@ impl OrganizerError {
             Self::UnreadableMedia { .. } => "unreadable",
         }
     }
+
+    /// A user-initiated STOP that aborted a scan, plan, or batch execute.
+    /// Producers raise `ValidationFailed { message: "cancelled" }` — that is
+    /// the frozen wire shape (`mo-tools::params::cancelled_err` and friends) —
+    /// so this is the one named place that recognises it instead of each
+    /// caller string-matching again.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::ValidationFailed { message, .. } if message == "cancelled")
+    }
 }
 
 /// Wire form of [`OrganizerError`] returned to the frontend.
@@ -243,6 +252,9 @@ pub enum OperationKind {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum BatchState {
+    /// Row written before any side effect; the batch is mid-execute or was
+    /// interrupted. Not undoable, and excluded from the LIFO chain.
+    Pending,
     Executed,
     Undone,
     /// Record retained, never deleted (FR-37).

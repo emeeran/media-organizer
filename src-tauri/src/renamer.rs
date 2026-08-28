@@ -3,11 +3,13 @@
 //! Per-file tag overrides ride on the rename op; ID3 support for MP3s in
 //! the mp3 module (tag edits + tag-driven rename).
 
-use crate::commands::{api_err, ensure_allowed, AppStateInner};
+use crate::commands::{
+    api_err, ensure_allowed, ensure_safe_filenames, run_blocking, AppStateInner,
+};
 use mo_domain::gateway::{Geocoder, MetadataReader};
 use mo_domain::model::OrganizerError;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 /// One planned rename: source path + the rendered new file name (no dir).
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -24,7 +26,10 @@ fn sanitize_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut last_ws = false;
     for ch in s.trim().chars() {
-        let hostile = matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\n' | '\t');
+        let hostile = matches!(
+            ch,
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\n' | '\t'
+        );
         if ch.is_whitespace() {
             if !last_ws {
                 out.push(' ');
@@ -66,7 +71,17 @@ fn render_name(
     sub(&mut name, "{title}", title.map(String::from));
     sub(&mut name, "{author}", author.map(String::from));
     sub(&mut name, "{edition}", edition.map(String::from));
-    sub(&mut name, "{date}", date.map(|d| d.replace([':', '-'], "-").split('T').next().unwrap_or(d).to_string()));
+    sub(
+        &mut name,
+        "{date}",
+        date.map(|d| {
+            d.replace([':', '-'], "-")
+                .split('T')
+                .next()
+                .unwrap_or(d)
+                .to_string()
+        }),
+    );
     sub(&mut name, "{location}", location.map(String::from));
     sub(&mut name, "{name}", Some(file_stem.to_string()));
     let cleaned = sanitize_component(&name);
@@ -92,9 +107,9 @@ fn list_files(roots: &[String], exts: Option<&[String]>) -> Vec<String> {
             }
             let lower = name.to_lowercase();
             if let Some(allowed) = exts {
-                let ok = allowed
-                    .iter()
-                    .any(|e| lower.ends_with(&format!(".{}", e.trim_start_matches('.').to_lowercase())));
+                let ok = allowed.iter().any(|e| {
+                    lower.ends_with(&format!(".{}", e.trim_start_matches('.').to_lowercase()))
+                });
                 if !ok {
                     continue;
                 }
@@ -106,10 +121,7 @@ fn list_files(roots: &[String], exts: Option<&[String]>) -> Vec<String> {
 }
 
 /// Metadata (EXIF date + geocoded place) for one media file, best-effort.
-fn media_meta(
-    inner: &Arc<AppStateInner>,
-    path: &str,
-) -> (Option<String>, Option<String>) {
+fn media_meta(inner: &Arc<AppStateInner>, path: &str) -> (Option<String>, Option<String>) {
     let ext = path.rsplit('.').next().unwrap_or("").to_lowercase();
     let is_media = matches!(
         ext.as_str(),
@@ -145,15 +157,28 @@ fn media_meta(
 /// Preview renames for a pattern. `tags` carries optional per-path
 /// {title, author, edition} overrides (the Renamer table's edited cells).
 #[tauri::command]
-pub fn rename_preview(
+pub async fn rename_preview(
     state: State<'_, Arc<AppStateInner>>,
     roots: Vec<String>,
     pattern: String,
     extensions: Option<Vec<String>>,
     tags: Option<std::collections::HashMap<String, RenameTags>>,
 ) -> Result<serde_json::Value, serde_json::Value> {
+    // Walk + per-file EXIF/ID3 reads belong off the main thread.
+    let state = state.inner().clone();
+    run_blocking(move || rename_preview_inner(state, roots, pattern, extensions, tags)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rename_preview_inner(
+    state: Arc<AppStateInner>,
+    roots: Vec<String>,
+    pattern: String,
+    extensions: Option<Vec<String>>,
+    tags: Option<std::collections::HashMap<String, RenameTags>>,
+) -> Result<serde_json::Value, serde_json::Value> {
     ensure_allowed(&roots, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
-    let inner: Arc<AppStateInner> = state.inner().clone();
+    let inner: Arc<AppStateInner> = state.clone();
     let ext_filter = extensions
         .as_ref()
         .map(|v| v.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>());
@@ -170,11 +195,7 @@ pub fn rename_preview(
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         let (t, a, e) = match tags.as_ref().and_then(|m| m.get(&path)) {
-            Some(t) => (
-                t.title.clone(),
-                t.author.clone(),
-                t.edition.clone(),
-            ),
+            Some(t) => (t.title.clone(), t.author.clone(), t.edition.clone()),
             None => (None, None, None),
         };
         // MP3: fall back to ID3 tags when no override was given.
@@ -186,7 +207,16 @@ pub fn rename_preview(
             }
         }
         let (date, location) = media_meta(&inner, &path);
-        let new_name = render_name(&pattern, &stem, &ext, t2.as_deref(), a2.as_deref(), e.as_deref(), date.as_deref(), location.as_deref());
+        let new_name = render_name(
+            &pattern,
+            &stem,
+            &ext,
+            t2.as_deref(),
+            a2.as_deref(),
+            e.as_deref(),
+            date.as_deref(),
+            location.as_deref(),
+        );
         if new_name != format!("{stem}.{ext}") {
             let note = [date, location]
                 .into_iter()
@@ -224,50 +254,56 @@ pub fn rename_run(
 ) -> Result<serde_json::Value, serde_json::Value> {
     let sources: Vec<String> = renames.iter().map(|r| r.path.clone()).collect();
     ensure_allowed(&sources, &state.settings.allowed_roots).map_err(|e| api_err(&e))?;
+    let names: Vec<&str> = renames.iter().map(|r| r.new_name.as_str()).collect();
+    ensure_safe_filenames(names).map_err(|e| api_err(&e))?;
     let op_id = format!("rename-{}", uuid::Uuid::new_v4());
     let handle = state.ops.register(&op_id, "renaming");
     let inner: Arc<AppStateInner> = state.inner().clone();
     let app2 = app.clone();
     let op_id2 = op_id.clone();
-    std::thread::spawn(move || {
-        let total = renames.len() as u64;
-        let mut renamed = 0usize;
-        let mut failed = 0usize;
-        let mut errors: Vec<serde_json::Value> = Vec::new();
-        let mut last_emit = std::time::Instant::now();
-        for (i, r) in renames.iter().enumerate() {
-            if handle.stop.load(std::sync::atomic::Ordering::Relaxed) {
-                break;
-            }
-            handle.wait_if_paused();
-            crate::progress_bridge::emit_op_progress(
-                &app2, &op_id2, "renaming", i as u64, total, &mut last_emit,
-            );
-            let src = std::path::Path::new(&r.path);
-            let Some(dir) = src.parent() else { continue };
-            let dest = dir.join(&r.new_name);
-            if dest.exists() {
-                failed += 1;
-                errors.push(serde_json::json!({"path": r.path, "error": "destination exists"}));
-                continue;
-            }
-            match std::fs::rename(src, &dest) {
-                Ok(()) => renamed += 1,
-                Err(e) => {
+    let op_id3 = op_id2.clone();
+    crate::progress_bridge::spawn_op(
+        app2.clone(),
+        op_id2.clone(),
+        move || inner.ops.finish(&op_id3),
+        move || {
+            let total = renames.len() as u64;
+            let mut renamed = 0usize;
+            let mut failed = 0usize;
+            let mut errors: Vec<serde_json::Value> = Vec::new();
+            let mut last_emit = std::time::Instant::now();
+            for (i, r) in renames.iter().enumerate() {
+                if handle.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                handle.wait_if_paused();
+                crate::progress_bridge::emit_op_progress(
+                    &app2,
+                    &op_id2,
+                    "renaming",
+                    i as u64,
+                    total,
+                    &mut last_emit,
+                );
+                let src = std::path::Path::new(&r.path);
+                let Some(dir) = src.parent() else { continue };
+                let dest = dir.join(&r.new_name);
+                if dest.exists() {
                     failed += 1;
-                    errors.push(serde_json::json!({"path": r.path, "error": e.to_string()}));
+                    errors.push(serde_json::json!({"path": r.path, "error": "destination exists"}));
+                    continue;
+                }
+                match std::fs::rename(src, &dest) {
+                    Ok(()) => renamed += 1,
+                    Err(e) => {
+                        failed += 1;
+                        errors.push(serde_json::json!({"path": r.path, "error": e.to_string()}));
+                    }
                 }
             }
-        }
-        inner.ops.finish(&op_id2);
-        let _ = app2.emit(
-            "op://done",
-            serde_json::json!({
-                "op_id": op_id2,
-                "summary": { "renamed": renamed, "failed": failed, "errors": errors }
-            }),
-        );
-    });
+            serde_json::json!({ "renamed": renamed, "failed": failed, "errors": errors })
+        },
+    );
     Ok(serde_json::json!({ "op_id": op_id }))
 }
 

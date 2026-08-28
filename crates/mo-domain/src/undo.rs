@@ -59,6 +59,19 @@ pub fn undo_batch(
         });
     };
 
+    // A batch with no recorded operations cannot be undone. Without this guard
+    // the loop below applies zero inverses, marks the batch undone and reports
+    // success — burning the undo slot and leaving the files exactly where they
+    // are, with nothing left to put them back.
+    if batch.operations.is_empty() {
+        return Err(OrganizerError::ValidationFailed {
+            message: format!(
+                "batch {target_id} records no operations — refusing to mark it undone"
+            ),
+            details: serde_json::Value::Null,
+        });
+    }
+
     // Apply inverses in reverse seq order with FR-35 safety checks. Atomicity:
     // if any inverse fails mid-batch, the already-applied inverses are rolled
     // forward again (their forward moves) so the batch is left exactly as it
@@ -81,18 +94,22 @@ pub fn undo_batch(
                     message: "destination no longer exists".into(),
                 });
             }
-            let current_fp = gateway.quick_fingerprint(destination);
-            let current_size = gateway.size(destination);
-            if op
-                .dest_size_at_exec
-                .map(|s| s != current_size)
-                .unwrap_or(false)
-                || op
-                    .dest_fingerprint_at_exec
-                    .as_deref()
-                    .map(|f| f != current_fp)
-                    .unwrap_or(false)
-            {
+            // FR-35: external-modification check on the current destination.
+            // A snapshot or a fresh reading that is `None` means "could not be
+            // measured", which must not be read as "changed" — treating an I/O
+            // error as a modification would refuse undo forever.
+            let size_changed = matches!(
+                (op.dest_size_at_exec, gateway.size(destination)),
+                (Some(recorded), Some(current)) if recorded != current
+            );
+            let fingerprint_changed = matches!(
+                (
+                    op.dest_fingerprint_at_exec.as_deref(),
+                    gateway.quick_fingerprint(destination).as_deref()
+                ),
+                (Some(recorded), Some(current)) if recorded != current
+            );
+            if size_changed || fingerprint_changed {
                 return Err(OrganizerError::ExternalModification {
                     message: "destination changed since execute".into(),
                 });
@@ -122,7 +139,19 @@ pub fn undo_batch(
     }
 
     let at = clock.now_utc_iso();
-    stores.mark_undone(&target_id, &at)?;
+    if let Err(mark_err) = stores.mark_undone(&target_id, &at) {
+        // The inverses are already on disk while history still says `executed`.
+        // Retrying would then fail the FR-35 destination check forever, so the
+        // batch would be permanently un-undoable. Roll the applied inverses
+        // forward again — restoring the state history describes — and surface
+        // the store error.
+        for done in applied.iter() {
+            if let Some(d) = done.destination.as_deref() {
+                let _ = gateway.mv(&done.source, d);
+            }
+        }
+        return Err(mark_err);
+    }
     stores
         .get_batch(&target_id)
         .ok_or_else(|| OrganizerError::NotFound {
@@ -279,5 +308,76 @@ mod tests {
         };
         let err = undo_batch("b1", &store, &gw, &FixedClock, false).unwrap_err();
         assert_eq!(err.code(), "source_path_occupied");
+    }
+
+    #[test]
+    fn refuses_a_batch_whose_operations_vanished() {
+        // The corrupt/truncated-history shape that `unwrap_or_default` used to
+        // turn into a silent, successful no-op undo.
+        let store = MemStore::with(executed_batch("b1", 1, vec![]));
+        let gw = MemGateway {
+            existing: Mutex::new(["/d/a.jpg".into()].into_iter().collect()),
+            ..MemGateway::default()
+        };
+        let err = undo_batch("b1", &store, &gw, &FixedClock, false).unwrap_err();
+        assert_eq!(err.code(), "validation_failed");
+        assert_eq!(
+            store.get_batch("b1").unwrap().state,
+            crate::model::BatchState::Executed,
+            "the undo slot must not be consumed by a batch it cannot undo"
+        );
+    }
+
+    #[test]
+    fn mark_undone_failure_rolls_the_undo_forward_again() {
+        // Inverses applied, then the history write fails. Leaving the files at
+        // their sources while history still says `executed` makes every retry
+        // fail the destination check — so the undo must be rolled forward.
+        let ops = vec![moved_op(1, "/s/a.jpg", "/d/a.jpg")];
+        let store = FailingMarkStore(MemStore::with(executed_batch("b1", 1, ops)));
+        let gw = MemGateway {
+            existing: Mutex::new(["/d/a.jpg".into()].into_iter().collect()),
+            ..MemGateway::default()
+        };
+        let err = undo_batch("b1", &store, &gw, &FixedClock, false).unwrap_err();
+        assert_eq!(err.code(), "validation_failed");
+        let files = gw.existing.lock().unwrap();
+        assert!(
+            files.contains("/d/a.jpg"),
+            "files must be back at their recorded destinations, got {files:?}"
+        );
+        assert!(!files.contains("/s/a.jpg"));
+    }
+
+    /// Delegates to `MemStore` but fails every `mark_undone`.
+    struct FailingMarkStore(MemStore);
+
+    impl crate::gateway::HistoryStore for FailingMarkStore {
+        fn append_batch(&self, _b: &BatchRecord) -> Result<(), OrganizerError> {
+            unimplemented!()
+        }
+        fn latest_executed_batch_id(&self) -> Option<String> {
+            crate::gateway::HistoryStore::latest_executed_batch_id(&self.0)
+        }
+        fn mark_undone(&self, _id: &str, _at: &str) -> Result<(), OrganizerError> {
+            Err(OrganizerError::ValidationFailed {
+                message: "history write failed".into(),
+                details: serde_json::Value::Null,
+            })
+        }
+        fn get(&self, id: &str) -> Option<BatchRecord> {
+            crate::gateway::HistoryStore::get(&self.0, id)
+        }
+        fn list(
+            &self,
+            _l: usize,
+            _o: usize,
+            _s: Option<crate::model::BatchState>,
+        ) -> Vec<BatchRecord> {
+            vec![]
+        }
+        fn total(&self, _s: Option<crate::model::BatchState>) -> usize {
+            0
+        }
     }
 }

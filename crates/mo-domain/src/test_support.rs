@@ -8,10 +8,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 /// In-memory filesystem: tracks existing paths, records moves, can be told to
-/// fail one specific source (for rollback tests).
+/// fail moves whose source is one of the listed paths (for rollback tests).
 pub struct MemGateway {
     pub existing: Mutex<HashSet<String>>,
-    pub fail_on: Option<String>,
+    pub fail_on: Vec<String>,
     pub moves: Mutex<Vec<(String, String)>>,
     pub dirs: Mutex<HashMap<String, Vec<String>>>,
 }
@@ -26,7 +26,7 @@ impl MemGateway {
     pub fn new() -> Self {
         Self {
             existing: Mutex::new(HashSet::new()),
-            fail_on: None,
+            fail_on: Vec::new(),
             moves: Mutex::new(vec![]),
             dirs: Mutex::new(HashMap::new()),
         }
@@ -41,7 +41,7 @@ impl MemGateway {
 
 impl FilesystemGateway for MemGateway {
     fn mv(&self, s: &str, d: &str) -> Result<(), OrganizerError> {
-        if self.fail_on.as_deref() == Some(s) {
+        if self.fail_on.iter().any(|f| f == s) {
             return Err(OrganizerError::DestinationOccupied { message: d.into() });
         }
         self.existing.lock().unwrap().remove(s);
@@ -52,11 +52,13 @@ impl FilesystemGateway for MemGateway {
     fn exists(&self, p: &str) -> bool {
         self.existing.lock().unwrap().contains(p)
     }
-    fn size(&self, _p: &str) -> u64 {
-        7
+    /// A path the fake cannot see reports "unmeasurable" (`None`) rather than a
+    /// fabricated 0 or hash — that is the distinction the undo guards depend on.
+    fn size(&self, p: &str) -> Option<u64> {
+        self.exists(p).then_some(7)
     }
-    fn quick_fingerprint(&self, p: &str) -> String {
-        format!("fp:{p}")
+    fn quick_fingerprint(&self, p: &str) -> Option<String> {
+        self.exists(p).then(|| format!("fp:{p}"))
     }
     fn list_dir(&self, p: &str) -> Vec<String> {
         self.dirs
