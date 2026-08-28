@@ -10,6 +10,7 @@ import type {
   RunConfig,
   RunCreated,
   RunPreview,
+  RunState,
 } from "./types";
 
 /** Invoke a command and normalize errors to ApiError shape. */
@@ -41,11 +42,16 @@ export const getRun = (id: string): Promise<RunPreview | ProgressPayload> =>
  * The backend emits a terminal `run://state` event (previewed /
  * executed / failed / discarded) — at which point the caller should fetch the
  * final RunPreview once via getRun().
+ *
+ * `waitFor` names the states THIS subscription considers terminal. A run is
+ * already `previewed` when `doMove` starts streaming, so a fixed list would
+ * settle the execute subscription immediately and cut off its progress.
  */
 export const streamRun = (
   id: string,
   onProgress: (p: ProgressPayload) => void,
   onDone: () => void,
+  waitFor: RunState[] = ["previewed", "executed", "failed", "discarded"],
 ): { close: () => void } => {
   let unlisteners: UnlistenFn[] = [];
   let closed = false;
@@ -70,6 +76,15 @@ export const streamRun = (
       return;
     }
     unlisteners.push(u1, u2);
+    // Reconcile once now that the listeners are attached. A run that failed or
+    // finished in the window before `listen` resolved emitted a `run://state`
+    // we will never receive; without this the UI sits on "running" forever.
+    try {
+      const p = await getRun(id);
+      if (waitFor.includes(p.state)) finish();
+    } catch {
+      /* run already dropped from memory — the event path or close() covers it */
+    }
   })();
   return { close: finish };
 };
@@ -99,10 +114,12 @@ export const listHistory = (
 ): Promise<{ batches: BatchRecord[]; total: number }> =>
   call<{ batches: BatchRecord[]; total: number }>("list_history", { limit });
 
-/** Binary thumbnail via IPC — returns an object URL for <img src>. */
+/** Binary thumbnail via IPC — returns an object URL for <img src>.
+ *  The command replies with raw bytes (ipc::Response); a 64 KiB thumb used to
+ *  ship as ~256 KiB of JSON numbers. */
 export const thumbnailUrl = async (path: string, size = 256): Promise<string> => {
-  const bytes = await invoke<number[]>("get_thumbnail", { path, size });
-  return URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "image/jpeg" }));
+  const buf = await invoke<ArrayBuffer>("get_thumbnail", { path, size });
+  return URL.createObjectURL(new Blob([buf], { type: "image/jpeg" }));
 };
 
 export interface AppSettings {
@@ -178,23 +195,53 @@ export const convertGenericRun = (
 ): Promise<OpStarted> =>
   call<OpStarted>("convert_generic_run", { paths, mode, quality, deleteOriginals });
 
-/** Await an op's summary via the op://done event (background ops). */
-export const awaitOpDone = (
-  opId: string,
-): Promise<unknown> =>
-  new Promise((resolve) => {
-    void (async () => {
-      const un = await listen<{ op_id: string; summary: unknown }>(
-        "op://done",
-        (e) => {
-          if (e.payload.op_id === opId) {
-            un();
-            resolve(e.payload.summary);
-          }
-        },
-      );
-    })();
+/**
+ * Start a background operation and await its `op://done` summary.
+ *
+ * The listener is attached BEFORE the command is invoked, and any `op://done`
+ * that arrives before the invoke resolves is buffered and matched afterwards.
+ * Subscribing after the invoke (the old `awaitOpDone(started.op_id)` shape)
+ * loses the event for any op that finishes while the call is in flight — a
+ * small folder converts in milliseconds — and the caller then waits forever on
+ * a promise that can no longer resolve, stuck in "running" with no cancel path.
+ */
+export const runOp = async <T>(
+  start: () => Promise<OpStarted>,
+): Promise<T> => {
+  let opId: string | undefined;
+  const summaries = new Map<string, unknown>();
+  let settle: ((summary: unknown) => void) | undefined;
+  const done = new Promise<unknown>((resolve) => {
+    settle = resolve;
   });
+  const handler = (payload: { op_id: string; summary: unknown }) => {
+    summaries.set(payload.op_id, payload.summary);
+    if (opId !== undefined && payload.op_id === opId) settle?.(payload.summary);
+  };
+  const un = await listen<{ op_id: string; summary: unknown }>("op://done", (e) =>
+    handler(e.payload),
+  );
+  // An op whose thread died reports a summary with an `error` field — reject
+  // instead of resolving, so callers surface it instead of showing "0 done".
+  const asResult = (summary: unknown): T => {
+    if (summary && typeof summary === "object" && "error" in summary) {
+      throw {
+        code: "op_failed",
+        message: String((summary as { error: unknown }).error),
+      } satisfies ApiError;
+    }
+    return summary as T;
+  };
+  try {
+    const started = await start();
+    opId = started.op_id;
+    const early = summaries.get(started.op_id);
+    if (early !== undefined) return asResult(early);
+    return asResult(await done);
+  } finally {
+    un();
+  }
+};
 
 export const emptyDirsPreview = (roots: string[]): Promise<EmptyDirsPreview> =>
   call<EmptyDirsPreview>("empty_dirs_preview", { roots });
@@ -270,6 +317,8 @@ export interface ToolResultsPage {
   total_flats: number;
   groups: import("./types").DuplicateGroupPreview[];
   flats: { path: string; size_bytes: number; modified_date: number }[];
+  /** The server-side selection, restricted to this page's paths. */
+  selected: string[];
 }
 
 export type ToolId =

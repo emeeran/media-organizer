@@ -44,21 +44,27 @@ impl OpRegistry {
         Self::default()
     }
 
+    /// The map holds only cancel/pause flags, so a panic elsewhere must not
+    /// poison it: losing this lock would make every *other* operation
+    /// uncontrollable, turning one bad thread into an app-wide freeze.
+    fn ops(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<OpHandle>>> {
+        self.ops
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn register(&self, id: &str, label: &str) -> Arc<OpHandle> {
         let handle = Arc::new(OpHandle {
             stop: Arc::new(AtomicBool::new(false)),
             pause: Arc::new(AtomicBool::new(false)),
             label: label.to_string(),
         });
-        self.ops
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), handle.clone());
+        self.ops().insert(id.to_string(), handle.clone());
         handle
     }
 
     pub fn cancel(&self, id: &str) -> bool {
-        match self.ops.lock().unwrap().get(id) {
+        match self.ops().get(id) {
             Some(h) => {
                 h.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 true
@@ -67,16 +73,30 @@ impl OpRegistry {
         }
     }
 
+    /// Signal every live operation to stop (app shutdown).
+    pub fn cancel_all(&self) -> usize {
+        let handles: Vec<Arc<OpHandle>> = self.ops().values().cloned().collect();
+        for h in &handles {
+            h.pause.store(false, std::sync::atomic::Ordering::Relaxed);
+            h.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        handles.len()
+    }
+
     /// Set pause state; returns Some(paused) when the op exists.
     pub fn set_paused(&self, id: &str, paused: bool) -> Option<bool> {
-        self.ops.lock().unwrap().get(id).map(|h| {
+        self.ops().get(id).map(|h| {
             h.pause.store(paused, std::sync::atomic::Ordering::Relaxed);
             paused
         })
     }
 
     pub fn finish(&self, id: &str) {
-        self.ops.lock().unwrap().remove(id);
+        self.ops().remove(id);
+    }
+
+    pub fn live_count(&self) -> usize {
+        self.ops().len()
     }
 }
 
@@ -105,13 +125,7 @@ pub fn spawn_bridge(app: &AppHandle, op_id: &str, label: &str) -> Sender<Progres
     let op_id = op_id.to_string();
     let label = label.to_string();
     std::thread::spawn(move || {
-        let mut last_emit = std::time::Instant::now() - EMIT_INTERVAL;
-        while let Ok(pd) = rx.recv() {
-            let now = std::time::Instant::now();
-            if now - last_emit < EMIT_INTERVAL {
-                continue;
-            }
-            last_emit = now;
+        let emit = |pd: &ProgressData| {
             let _ = app.emit(
                 "tool://progress",
                 serde_json::json!({
@@ -124,6 +138,24 @@ pub fn spawn_bridge(app: &AppHandle, op_id: &str, label: &str) -> Sender<Progres
                     "bytes_total": pd.bytes_to_check,
                 }),
             );
+        };
+        let mut last_emit = std::time::Instant::now() - EMIT_INTERVAL;
+        // Newest event held back by the rate limiter. Without replaying it when
+        // the channel closes, the final progress tick of a fast tail is dropped
+        // and the bar stalls just short of 100%.
+        let mut deferred: Option<ProgressData> = None;
+        while let Ok(pd) = rx.recv() {
+            let now = std::time::Instant::now();
+            if now - last_emit < EMIT_INTERVAL {
+                deferred = Some(pd);
+                continue;
+            }
+            last_emit = now;
+            deferred = None;
+            emit(&pd);
+        }
+        if let Some(pd) = deferred {
+            emit(&pd);
         }
         // Channel closed (scan done) — no terminal event here; tool://state
         // carries the outcome.
@@ -155,4 +187,36 @@ pub fn emit_op_progress(
             "total": total,
         }),
     );
+}
+
+/// Spawn the standard op thread: run `body` to a summary, mark the op
+/// finished, and emit exactly one `op://done` — even when the body panics.
+///
+/// A lost done event used to leave the UI awaiting forever in "running" with
+/// no cancel path (`runOp` resolves only on the event), so the panic case is
+/// converted into a summary carrying an `error` field (additive; the success
+/// payloads are unchanged).
+pub fn spawn_op<F>(app: AppHandle, op_id: String, finish: impl FnOnce() + Send + 'static, body: F)
+where
+    F: FnOnce() -> serde_json::Value + Send + 'static,
+{
+    let app2 = app;
+    let op_id2 = op_id;
+    std::thread::spawn(move || {
+        let summary =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_or_else(|p| {
+                let detail = p
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| p.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "panic".to_string());
+                log::error!("op {op_id2} panicked: {detail}");
+                serde_json::json!({ "error": format!("operation failed unexpectedly: {detail}") })
+            });
+        finish();
+        let _ = app2.emit(
+            "op://done",
+            serde_json::json!({ "op_id": op_id2, "summary": summary }),
+        );
+    });
 }

@@ -2,7 +2,7 @@
 //! results, rule-based selection, and undoable actions (ADR-16 golden rule —
 //! every mutation is an Operation batch through the same pipeline).
 
-use crate::commands::{api_err, ensure_allowed, AppStateInner};
+use crate::commands::{api_err, ensure_allowed, run_blocking, AppStateInner};
 use mo_domain::gateway::{Clock, MetadataReader};
 use mo_domain::item::{DuplicateGroup, Item};
 use mo_domain::model::*;
@@ -27,12 +27,16 @@ pub enum SessionState {
 /// selection mutates through its own lock.
 pub struct ToolSession {
     pub ticket: String,
+    pub tool: ToolId,
     pub groups: Mutex<Vec<DuplicateGroup>>,
     pub flats: Mutex<Vec<mo_tools::FlatEntry>>,
     pub selection: Mutex<HashSet<String>>,
     pub stop: Arc<AtomicBool>,
     pub pause: Arc<AtomicBool>,
     pub state: Mutex<SessionState>,
+    /// When the scan reached a terminal state (None while running) — the key
+    /// for lazy eviction of sessions nobody is reading anymore.
+    pub finished_at: Mutex<Option<std::time::Instant>>,
 }
 
 pub struct ToolRegistry {
@@ -51,17 +55,60 @@ impl ToolRegistry {
     pub fn new() -> Self {
         Self::default()
     }
-    pub fn get(&self, ticket: &str) -> Option<Arc<ToolSession>> {
-        self.sessions.lock().unwrap().get(ticket).cloned()
-    }
-    pub fn insert(&self, session: Arc<ToolSession>) {
+    /// A panic in one scan thread must not take down control of the others:
+    /// this map is how stop/pause reach live sessions, so losing it to poisoning
+    /// would leave every scan uncontrollable for the rest of the session.
+    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<ToolSession>>> {
         self.sessions
             .lock()
-            .unwrap()
-            .insert(session.ticket.clone(), session);
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    pub fn get(&self, ticket: &str) -> Option<Arc<ToolSession>> {
+        self.sessions().get(ticket).cloned()
+    }
+    pub fn insert(&self, session: Arc<ToolSession>) {
+        let mut map = self.sessions();
+        // Lazy eviction: every retained session pins its whole result set in
+        // RAM, and sessions were never removed — the shutdown drain also
+        // waited its full grace period because live_count() never hit 0.
+        // A same-tool session's results are stale the moment a new scan
+        // starts; everything else terminal goes after a TTL long enough to
+        // cover reading results after Done/Stop.
+        const TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+        let stale: Vec<String> = map
+            .values()
+            .filter(|s| {
+                let Some(at) = *s.finished_at.lock().unwrap_or_else(|p| p.into_inner()) else {
+                    return false; // still running — never evicted here
+                };
+                at.elapsed() > TTL || s.tool == session.tool
+            })
+            .map(|s| s.ticket.clone())
+            .collect();
+        for t in stale {
+            map.remove(&t);
+        }
+        map.insert(session.ticket.clone(), session);
     }
     pub fn remove(&self, ticket: &str) {
-        self.sessions.lock().unwrap().remove(ticket);
+        self.sessions().remove(ticket);
+    }
+    /// Signal every live scan to stop (app shutdown). Returns how many.
+    pub fn cancel_all(&self) -> usize {
+        let sessions: Vec<Arc<ToolSession>> = self.sessions().values().cloned().collect();
+        for s in &sessions {
+            s.pause.store(false, std::sync::atomic::Ordering::Relaxed);
+            s.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        sessions.len()
+    }
+    /// Sessions that could still be doing work — finished ones are only kept
+    /// for their results, and must not keep the shutdown drain waiting.
+    pub fn live_count(&self) -> usize {
+        self.sessions()
+            .values()
+            .filter(|s| *s.state.lock().unwrap_or_else(|p| p.into_inner()) == SessionState::Running)
+            .count()
     }
 }
 
@@ -138,12 +185,14 @@ pub fn tool_scan(
     let stop = Arc::new(AtomicBool::new(false));
     let session = Arc::new(ToolSession {
         ticket: ticket.clone(),
+        tool,
         groups: Mutex::new(vec![]),
         flats: Mutex::new(vec![]),
         selection: Mutex::new(HashSet::new()),
         stop: stop.clone(),
         pause: Arc::new(AtomicBool::new(false)),
         state: Mutex::new(SessionState::Running),
+        finished_at: Mutex::new(None),
     });
     state.tools.insert(session.clone());
     let _ = app.emit(
@@ -160,13 +209,21 @@ pub fn tool_scan(
     let progress_tx = crate::progress_bridge::spawn_bridge(&app, &ticket, "scan");
     std::thread::spawn(move || {
         let pause = session.pause.clone();
-        let result = run_tool(&inner, tool, &tool_params, &stop, &pause, Some(&progress_tx));
+        let result = run_tool(
+            &inner,
+            tool,
+            &tool_params,
+            &stop,
+            &pause,
+            Some(&progress_tx),
+        );
         let mut s = session.state.lock().unwrap();
         match result {
             Ok((groups, flats)) => {
                 *session.groups.lock().unwrap() = groups;
                 *session.flats.lock().unwrap() = flats;
                 *s = SessionState::Done;
+                *session.finished_at.lock().unwrap() = Some(std::time::Instant::now());
                 let _ = app.emit(
                     "tool://state",
                     serde_json::json!({
@@ -178,7 +235,7 @@ pub fn tool_scan(
                 );
             }
             Err(e) => {
-                if e.code() == "validation_failed" && e.to_string().contains("cancelled") {
+                if e.is_cancelled() {
                     *s = SessionState::Stopped;
                     let _ = app.emit(
                         "tool://state",
@@ -195,6 +252,7 @@ pub fn tool_scan(
                         }),
                     );
                 }
+                *session.finished_at.lock().unwrap() = Some(std::time::Instant::now());
             }
         }
     });
@@ -295,7 +353,7 @@ fn run_tool(
     Ok((groups, flats))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tool_stop(state: State<'_, Arc<AppStateInner>>, ticket: String) -> bool {
     match state.tools.get(&ticket) {
         Some(s) => {
@@ -308,19 +366,16 @@ pub fn tool_stop(state: State<'_, Arc<AppStateInner>>, ticket: String) -> bool {
 
 /// Pause or resume a running tool scan. The scan loops block between items
 /// while paused (same semantics as op_pause for utility operations).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tool_pause(
     state: State<'_, Arc<AppStateInner>>,
     ticket: String,
     paused: bool,
 ) -> Option<bool> {
-    state
-        .tools
-        .get(&ticket)
-        .map(|s| {
-            s.pause.store(paused, std::sync::atomic::Ordering::Relaxed);
-            paused
-        })
+    state.tools.get(&ticket).map(|s| {
+        s.pause.store(paused, std::sync::atomic::Ordering::Relaxed);
+        paused
+    })
 }
 
 #[derive(Serialize)]
@@ -329,11 +384,25 @@ pub struct ToolResultsPage {
     pub total_flats: usize,
     pub groups: Vec<DuplicateGroupPreview>,
     pub flats: Vec<mo_tools::FlatEntry>,
+    /// The server-side selection, restricted to this page's paths.
+    pub selected: Vec<String>,
 }
 
 #[tauri::command]
-pub fn tool_results(
+pub async fn tool_results(
     state: State<'_, Arc<AppStateInner>>,
+    ticket: String,
+    offset: usize,
+    limit: usize,
+) -> Result<ToolResultsPage, serde_json::Value> {
+    // Group previewing + session locks belong off the main thread for
+    // tens-of-thousands-of-groups libraries.
+    let state = state.inner().clone();
+    run_blocking(move || tool_results_inner(state, ticket, offset, limit)).await
+}
+
+fn tool_results_inner(
+    state: Arc<AppStateInner>,
     ticket: String,
     offset: usize,
     limit: usize,
@@ -343,11 +412,15 @@ pub fn tool_results(
             message: format!("unknown session {ticket}"),
         })
     })?;
-    let (total_groups, group_previews): (usize, Vec<DuplicateGroupPreview>) = {
+    // Paginate BEFORE previewing: every page request used to build previews
+    // for every group in the session (O(total) work per pagination click).
+    let (total_groups, groups): (usize, Vec<DuplicateGroupPreview>) = {
         let guard = s.groups.lock().unwrap();
         let n = guard.len();
         let previews = guard
             .iter()
+            .skip(offset)
+            .take(limit)
             .map(|g| mo_runner::pipeline::group_preview(g, RetentionStrategy::Original, None))
             .collect();
         (n, previews)
@@ -359,17 +432,25 @@ pub fn tool_results(
             guard.iter().skip(offset).take(limit).cloned().collect();
         (n, page)
     };
-    let groups: Vec<DuplicateGroupPreview> = group_previews
+    // The authoritative selection lives server-side; return the slice of it on
+    // this page so the UI can mirror it instead of guessing (C3: after a rule
+    // like "all but newest" the UI otherwise shows nothing selected while
+    // quarantine would move a set the user never saw).
+    let mut page_paths: HashSet<String> = groups
         .iter()
-        .skip(offset)
-        .take(limit)
-        .cloned()
+        .flat_map(|g| g.members.iter().map(|m| m.path.clone()))
         .collect();
+    page_paths.extend(flats.iter().map(|f| f.path.clone()));
+    let selected: Vec<String> = {
+        let sel = s.selection.lock().unwrap();
+        sel.intersection(&page_paths).cloned().collect()
+    };
     Ok(ToolResultsPage {
         total_groups,
         total_flats,
         groups,
         flats,
+        selected,
     })
 }
 
@@ -385,7 +466,7 @@ pub enum SelectionRule {
     OnePerGroup,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tool_selection_apply(
     state: State<'_, Arc<AppStateInner>>,
     ticket: String,
@@ -464,7 +545,7 @@ pub fn tool_selection_apply(
     Ok(n)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tool_toggle_select(
     state: State<'_, Arc<AppStateInner>>,
     ticket: String,
@@ -485,9 +566,18 @@ pub fn tool_toggle_select(
 /// Quarantine the current selection into the first included dir's
 /// dupes-found folder — an undoable Operation batch (ADR-16).
 #[tauri::command]
-pub fn tool_act_quarantine(
+pub async fn tool_act_quarantine(
     app: AppHandle,
     state: State<'_, Arc<AppStateInner>>,
+    ticket: String,
+) -> Result<BatchRecord, serde_json::Value> {
+    let state = state.inner().clone();
+    run_blocking(move || tool_act_quarantine_inner(app, state, ticket)).await
+}
+
+fn tool_act_quarantine_inner(
+    app: AppHandle,
+    state: Arc<AppStateInner>,
     ticket: String,
 ) -> Result<BatchRecord, serde_json::Value> {
     let s = state.tools.get(&ticket).ok_or_else(|| {
@@ -591,18 +681,14 @@ fn pipeline_like_execute(
     _app: &AppHandle,
 ) -> Result<BatchRecord, serde_json::Value> {
     let sink = NullSink;
-    let result = {
-        let guard = state.store.lock().unwrap();
-        let deps = state.deps(&guard);
-        mo_runner::pipeline::confirm_execute(
-            run_id,
-            operations.to_vec(),
-            config,
-            &deps,
-            &sink,
-            None,
-        )
-    };
+    let result = mo_runner::pipeline::confirm_execute(
+        run_id,
+        operations.to_vec(),
+        config,
+        &state.deps(),
+        &sink,
+        None,
+    );
     match result {
         Ok(batch) => {
             state
@@ -619,7 +705,7 @@ impl mo_runner::pipeline::EventSink for NullSink {
     fn progress(&self, _event: ProgressEvent) {}
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tool_discard(
     state: State<'_, Arc<AppStateInner>>,
     ticket: String,

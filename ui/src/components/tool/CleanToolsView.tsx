@@ -4,10 +4,10 @@
 
 import { useState } from "react";
 import {
-  awaitOpDone,
   emptyDirsPreview,
   emptyDirsRun,
   healthCheck,
+  runOp,
   sanitizePreview,
   sanitizeRun,
   type HealthReport,
@@ -258,8 +258,7 @@ export default function CleanToolsView({
                 onClick={() =>
                   void run(async () => {
                     setConfirmSan(false);
-                    const started = await sanitizeRun(renames);
-                    await awaitOpDone(started.op_id);
+                    await runOp(() => sanitizeRun(renames));
                     setRenames(null);
                   })
                 }

@@ -21,6 +21,7 @@ import type {
   ProgressPayload,
   RunConfig,
   RunPreview,
+  RunState,
 } from "../types";
 
 export type Phase = "idle" | "running" | "previewed" | "executing" | "executed" | "failed";
@@ -122,6 +123,11 @@ export function progressParts(
   return { head, sub: "" };
 }
 
+/// States that end a *planning* stream. A run is already `previewed` by the
+/// time an execute stream starts, so the two phases need separate lists.
+const PLAN_TERMINAL: RunState[] = ["previewed", "failed", "discarded"];
+const EXECUTE_TERMINAL: RunState[] = ["executed", "failed", "discarded"];
+
 export function useRunPipeline() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [runId, setRunId] = useState<string | null>(null);
@@ -152,17 +158,22 @@ export function useRunPipeline() {
   const [backendReady, setBackendReady] = useState(false);
   useEffect(() => {
     let stopped = false;
+    let id: number | null = null;
     const tick = async () => {
-      if (!stopped && (await isBackendReady())) {
+      if (stopped || backendReady) return;
+      if (await isBackendReady()) {
         setBackendReady(true);
+        // First success is the answer — stop polling for the app's lifetime.
+        if (id != null) window.clearInterval(id);
       }
     };
     tick();
-    const id = window.setInterval(tick, 800);
+    id = window.setInterval(tick, 800);
     return () => {
       stopped = true;
-      window.clearInterval(id);
+      if (id != null) window.clearInterval(id);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const finishRun = async (id: string) => {
@@ -171,6 +182,10 @@ export function useRunPipeline() {
     // SSE stream reached a terminal state — fetch the final run exactly once.
     try {
       const p = await getRun(id);
+      // The await above opened a window for reset()/cancel: a run fetched
+      // after discard_run is gone, and mapping that to "failed" showed a
+      // spurious error banner on every user cancel.
+      if (activeRunId.current !== id) return;
       if (isPreview(p)) {
         if (p.state === "previewed") {
           setPreview(p);
@@ -184,8 +199,12 @@ export function useRunPipeline() {
         }
       }
     } catch (e) {
-      setError((e as ApiError).message);
-      setPhase("failed");
+      // A run discarded while this fetch was in flight is not a failure —
+      // only surface real errors for runs that are still active.
+      if (activeRunId.current === id) {
+        setError((e as ApiError).message);
+        setPhase("failed");
+      }
     } finally {
       stopStream();
     }
@@ -199,12 +218,13 @@ export function useRunPipeline() {
       .catch(() => {});
   }, []);
 
-  const startStreaming = (id: string) => {
+  const startStreaming = (id: string, waitFor: RunState[]) => {
     stopStream();
     esRef.current = streamRun(
       id,
       (p) => setProgress(p),
       () => void finishRun(id),
+      waitFor,
     );
   };
 
@@ -220,7 +240,7 @@ export function useRunPipeline() {
       setRunId(r.run_id);
       activeRunId.current = r.run_id;
       runStartRef.current = Date.now();
-      startStreaming(r.run_id);
+      startStreaming(r.run_id, PLAN_TERMINAL);
     } catch (e) {
       setError((e as ApiError).message);
       setPhase("failed");
@@ -233,7 +253,7 @@ export function useRunPipeline() {
     runStartRef.current = Date.now();
     setPhase("executing");
     // Stream live move progress (EXECUTING events) while the batch runs.
-    startStreaming(runId);
+    startStreaming(runId, EXECUTE_TERMINAL);
     try {
       setLastBatch(await confirmRun(runId));
       setPhase("executed");
@@ -271,9 +291,12 @@ export function useRunPipeline() {
   };
 
   const reset = () => {
+    // Deactivate the run BEFORE closing the stream: closing can synchronously
+    // run finishRun for the still-active id, whose getRun(await) then rejects
+    // against the discarded run and flipped every cancel into a "failed" banner.
+    activeRunId.current = null;
     stopStream();
     runStartRef.current = null;
-    activeRunId.current = null;
     setPhase("idle");
     setRunId(null);
     setPreview(null);
@@ -289,7 +312,7 @@ export function useRunPipeline() {
     activeRunId.current = cp.run_id;
     setPhase("running");
     setProgress(null);
-    startStreaming(cp.run_id);
+    startStreaming(cp.run_id, PLAN_TERMINAL);
   };
 
   const discardCp = async (id: string) => {

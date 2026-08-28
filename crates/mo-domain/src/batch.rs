@@ -147,21 +147,63 @@ fn under_allowed_root(path: &Path, _root: &Path, allowed_roots: &[String]) -> bo
         .any(|allowed| is_within(path, Path::new(allowed)))
 }
 
+/// A batch that failed (or was cancelled) mid-execute, after the best-effort
+/// rollback of already-applied moves (FR-29).
+///
+/// The `rolled_back` / `unrolled` split is what lets the caller decide what the
+/// pending batch row still means: any `unrolled` seq means the unwind itself
+/// failed, files remain at their destinations, and the pending row is the only
+/// record of where they live — it must NOT be abandoned.
+#[derive(Debug)]
+pub struct BatchFailure {
+    /// The original error that aborted the batch.
+    pub err: OrganizerError,
+    /// seqs of applied ops successfully moved back to their sources.
+    pub rolled_back: Vec<u64>,
+    /// seqs of applied ops whose inverse move failed — the files are still at
+    /// their destinations and only the pending batch row describes them.
+    pub unrolled: Vec<u64>,
+}
+
+impl BatchFailure {
+    /// True when every applied move made it back to its source.
+    pub fn rollback_clean(&self) -> bool {
+        self.unrolled.is_empty()
+    }
+}
+
+impl From<OrganizerError> for BatchFailure {
+    fn from(err: OrganizerError) -> Self {
+        Self {
+            err,
+            rolled_back: Vec::new(),
+            unrolled: Vec::new(),
+        }
+    }
+}
+
 /// Apply MOVEs in seq order; on failure roll back via inverses (FR-29, NFR-3).
 ///
 /// Returns ops with the undo-safety snapshot (dest_size_at_exec /
 /// dest_fingerprint_at_exec) populated. Rollback is best-effort for
 /// already-applied moves: applied ops are moved back to their sources in
-/// reverse seq order and the original error is surfaced. The gateway refuses
-/// to overwrite an existing destination (NFR-3).
+/// reverse seq order, and [`BatchFailure`] reports which seqs made it back and
+/// which did not. The gateway refuses to overwrite an existing destination
+/// (NFR-3).
 ///
 /// `on_progress(done, total)` is invoked after each applied move so the caller
 /// can surface live progress (events) during long batches.
+///
+/// `cancel()` is polled before each move. Without it, STOP was honoured only
+/// during scanning, so a confirmed batch kept relocating tens of thousands of
+/// files after the user had asked the run to stop — the one phase where the
+/// damage is real. A cancelled batch rolls back exactly like a failed one.
 pub fn execute_batch_atomic<F: FnMut(u64, u64)>(
     ops: &[Operation],
     gateway: &dyn FilesystemGateway,
     on_progress: &mut F,
-) -> Result<Vec<Operation>, OrganizerError> {
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Operation>, BatchFailure> {
     let mut ordered: Vec<Operation> = ops.to_vec();
     ordered.sort_by_key(|a| a.seq);
     let moves_total = ordered
@@ -170,33 +212,50 @@ pub fn execute_batch_atomic<F: FnMut(u64, u64)>(
         .count() as u64;
     let mut moves_done: u64 = 0;
     let mut applied_idx: Vec<usize> = Vec::new();
-    let result: Result<(), OrganizerError> = (|| -> Result<(), OrganizerError> {
+    let result: Result<(), BatchFailure> = (|| -> Result<(), BatchFailure> {
         for (idx, op) in ordered.iter_mut().enumerate() {
             if op.kind == OperationKind::Keep {
                 continue;
             }
+            if cancel() {
+                return Err(OrganizerError::ValidationFailed {
+                    message: "cancelled".into(),
+                    details: serde_json::Value::Null,
+                }
+                .into());
+            }
             let dest = op.destination.clone().unwrap_or_default();
             gateway.mv(&op.source, &dest)?;
-            op.dest_size_at_exec = Some(gateway.size(&dest));
-            op.dest_fingerprint_at_exec = Some(gateway.quick_fingerprint(&dest));
+            op.dest_size_at_exec = gateway.size(&dest);
+            op.dest_fingerprint_at_exec = gateway.quick_fingerprint(&dest);
             applied_idx.push(idx);
             moves_done += 1;
             on_progress(moves_done, moves_total);
         }
         Ok(())
     })();
-    if let Err(err) = result {
+    if let Err(mut failure) = result {
         // Roll back already-applied ops in reverse seq order (FR-29).
         for idx in applied_idx.iter().rev() {
             let done = &ordered[*idx];
             // done.destination -> done.source (the inverse). Source was vacated
             // moments ago by the forward move, so moving back is safe here.
-            // Best-effort; the original failure is surfaced.
+            // Best-effort — but a failed inverse is reported, never swallowed:
+            // that seq's file is still at its destination and the pending
+            // batch row is the only record of it.
+            let mut rolled = false;
             if let Some(d) = done.destination.as_deref() {
-                let _ = gateway.mv(d, &done.source);
+                if gateway.mv(d, &done.source).is_ok() {
+                    rolled = true;
+                }
+            }
+            if rolled {
+                failure.rolled_back.push(done.seq);
+            } else {
+                failure.unrolled.push(done.seq);
             }
         }
-        return Err(err);
+        return Err(failure);
     }
     Ok(ordered)
 }
@@ -303,7 +362,8 @@ mod tests {
             move_op(1, "/s/a.jpg", "/d/a.jpg"),
         ];
         let mut progress_calls = 0;
-        let out = execute_batch_atomic(&ops, &gw, &mut |_d, _t| progress_calls += 1).unwrap();
+        let out =
+            execute_batch_atomic(&ops, &gw, &mut |_d, _t| progress_calls += 1, &|| false).unwrap();
         assert_eq!(progress_calls, 2);
         assert_eq!(out[0].source, "/s/a.jpg"); // seq order
         assert_eq!(out[0].dest_size_at_exec, Some(7));
@@ -321,7 +381,7 @@ mod tests {
     #[test]
     fn execute_rolls_back_on_failure() {
         let gw = MemGateway {
-            fail_on: Some("/s/b.jpg".into()),
+            fail_on: vec!["/s/b.jpg".into()],
             ..MemGateway::new()
         };
         gw.existing.lock().unwrap().insert("/s/a.jpg".to_string());
@@ -330,11 +390,72 @@ mod tests {
             move_op(1, "/s/a.jpg", "/d/a.jpg"),
             move_op(2, "/s/b.jpg", "/d/b.jpg"),
         ];
-        let err = execute_batch_atomic(&ops, &gw, &mut |_, _| {}).unwrap_err();
-        assert_eq!(err.code(), "destination_occupied");
+        let failure = execute_batch_atomic(&ops, &gw, &mut |_, _| {}, &|| false).unwrap_err();
+        assert_eq!(failure.err.code(), "destination_occupied");
+        assert!(failure.rollback_clean());
+        assert_eq!(failure.rolled_back, vec![1]);
         // a.jpg was moved then rolled back to its source
         assert!(gw.existing.lock().unwrap().contains("/s/a.jpg"));
         assert!(!gw.existing.lock().unwrap().contains("/d/a.jpg"));
+    }
+
+    #[test]
+    fn rollback_failure_reports_dirty_unwind() {
+        // op 3's forward move fails; op 1's INVERSE move then also fails. The
+        // caller must learn that a.jpg is still stranded at its destination —
+        // a plain error would invite abandoning the only record of it.
+        let gw = MemGateway {
+            fail_on: vec!["/s/c.jpg".into(), "/d/a.jpg".into()],
+            ..MemGateway::new()
+        };
+        gw.existing.lock().unwrap().insert("/s/a.jpg".to_string());
+        gw.existing.lock().unwrap().insert("/s/b.jpg".to_string());
+        gw.existing.lock().unwrap().insert("/s/c.jpg".to_string());
+        let ops = vec![
+            move_op(1, "/s/a.jpg", "/d/a.jpg"),
+            move_op(2, "/s/b.jpg", "/d/b.jpg"),
+            move_op(3, "/s/c.jpg", "/d/c.jpg"),
+        ];
+        let failure = execute_batch_atomic(&ops, &gw, &mut |_, _| {}, &|| false).unwrap_err();
+        assert_eq!(failure.err.code(), "destination_occupied");
+        assert!(!failure.rollback_clean(), "op 1's inverse failed");
+        assert_eq!(failure.unrolled, vec![1]);
+        assert_eq!(failure.rolled_back, vec![2]);
+        let files = gw.existing.lock().unwrap();
+        assert!(files.contains("/d/a.jpg"), "stranded at destination");
+        assert!(!files.contains("/s/a.jpg"));
+        assert!(files.contains("/s/b.jpg"), "op 2 rolled back cleanly");
+        assert!(!files.contains("/d/b.jpg"));
+    }
+
+    #[test]
+    fn cancel_between_moves_rolls_back_and_reports_cancelled() {
+        // STOP pressed after the first move: the batch must unwind rather than
+        // keep relocating files the user asked it to leave alone.
+        let gw = MemGateway::new();
+        gw.existing.lock().unwrap().insert("/s/a.jpg".to_string());
+        gw.existing.lock().unwrap().insert("/s/b.jpg".to_string());
+        let ops = vec![
+            move_op(1, "/s/a.jpg", "/d/a.jpg"),
+            move_op(2, "/s/b.jpg", "/d/b.jpg"),
+        ];
+        // Cell, not a captured `mut`: the cancel probe is `&dyn Fn`, which may
+        // not mutate its captures.
+        let seen = std::cell::Cell::new(0usize);
+        let failure = execute_batch_atomic(&ops, &gw, &mut |_, _| {}, &|| {
+            seen.set(seen.get() + 1);
+            seen.get() > 1
+        })
+        .unwrap_err();
+        assert_eq!(failure.err.code(), "validation_failed");
+        assert_eq!(failure.err.to_string(), "cancelled");
+        assert!(failure.rollback_clean());
+        assert_eq!(failure.rolled_back, vec![1]);
+        let files = gw.existing.lock().unwrap();
+        assert!(files.contains("/s/a.jpg"), "first move must be rolled back");
+        assert!(!files.contains("/d/a.jpg"));
+        assert!(files.contains("/s/b.jpg"), "second move must never happen");
+        assert!(!files.contains("/d/b.jpg"));
     }
 
     #[test]

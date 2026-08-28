@@ -13,7 +13,6 @@ use czkawka_core::tools::big_file::{BigFile, BigFileParameters, SearchMode};
 use czkawka_core::tools::broken_files::{BrokenFiles, BrokenFilesParameters, CheckedTypes};
 use czkawka_core::tools::empty_files::{EmptyFiles, EmptyFilesParameters};
 use czkawka_core::tools::empty_folder::EmptyFolder;
-use czkawka_core::tools::exif_remover::{ExifRemover, ExifRemoverParameters};
 use czkawka_core::tools::invalid_symlinks::InvalidSymlinks;
 use czkawka_core::tools::same_music::{MusicSimilarity, SameMusic, SameMusicParameters};
 use czkawka_core::tools::similar_videos::{
@@ -127,6 +126,11 @@ pub fn scan_empty_folders(
 ) -> Result<Vec<FlatEntry>, OrganizerError> {
     let mut tool = EmptyFolder::new();
     tool.set_included_paths(to_pathbufs(&params.included_directories));
+    // Honour user exclusions like every other tool (configure_common! shape) —
+    // czkawka's EmptyFolder walk checks directories.is_excluded_dir per entry.
+    if !params.excluded_directories.is_empty() {
+        tool.set_excluded_paths(to_pathbufs(&params.excluded_directories));
+    }
     tool.set_recursive_search(true);
     tool.search(stop_flag, progress);
     if stopped(stop_flag) {
@@ -258,6 +262,11 @@ pub fn scan_big_files(
     let n = params.big_files_n.unwrap_or(50) as usize;
     let mut tool = BigFile::new(BigFileParameters::new(n, SearchMode::BiggestFiles));
     tool.set_included_paths(to_pathbufs(&params.included_directories));
+    // Exclusions were silently dropped here before — Big Files reported files
+    // from explicitly excluded trees (e.g. a mounted backup).
+    if !params.excluded_directories.is_empty() {
+        tool.set_excluded_paths(to_pathbufs(&params.excluded_directories));
+    }
     tool.set_recursive_search(true);
     tool.search(stop_flag, progress);
     if stopped(stop_flag) {
@@ -358,74 +367,174 @@ pub fn scan_bad_names(
         .collect())
 }
 
+/// Outcome of a non-destructive EXIF strip: what landed in the output folder
+/// and what could not be read. Originals are never mutated, so a skipped file
+/// is a gap in the copies rather than a loss.
+#[derive(Debug, Default, Clone)]
+pub struct ExifStripReport {
+    pub written: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
 /// Non-destructive EXIF removal (FR-52): writes stripped copies into
-/// `output_dir`; originals are never mutated. Returns the written paths.
-/// `progress` (if given) receives (done, total) per file for live UI.
+/// `output_dir`; originals are never mutated. `progress` (if given) receives
+/// (done, total) per file for live UI.
+///
+/// The output mirrors the source tree (`output_dir/<rel>/<name>`) so same-named
+/// files from different folders cannot overwrite each other.
+///
+/// ADR-16 note: these writes stay outside the Operation-batch pipeline, the
+/// same posture `convert_run` and `sanitize_run` take and AUDIT.md records as
+/// accepted. Nothing here destroys or relocates an existing file — the copies
+/// are new paths and the originals are untouched — so there is no inverse to
+/// record; the returned `written` list is the cleanup surface.
 pub fn exif_remover_non_destructive(
     params: &ToolParams,
     output_dir: &std::path::Path,
     stop_flag: &Arc<AtomicBool>,
     progress: Option<&dyn Fn(u64, u64)>,
-) -> Result<Vec<String>, OrganizerError> {
-    let mut tool = ExifRemover::new(ExifRemoverParameters::new(vec![]));
-    tool.set_included_paths(to_pathbufs(&params.included_directories));
-    tool.set_recursive_search(true);
-    // Destination: czkawka writes results under a fixed subfolder of the
-    // first included dir; we point it at our output dir by running in a
-    // scratch copy of the tree? No — instead scan for images here and strip
-    // each into output_dir ourselves (keeps the non-destructive contract
-    // explicit and independent of czkawka's output layout).
-    let _ = &mut tool;
-    let stop = stopped(stop_flag);
-    if stop {
+) -> Result<ExifStripReport, OrganizerError> {
+    if stopped(stop_flag) {
         return Err(cancelled_err());
     }
-    let _ = std::fs::create_dir_all(output_dir);
-    let mut written = Vec::new();
-    for dir in walk::walk_dirs(&params.included_directories) {
+    std::fs::create_dir_all(output_dir).map_err(|e| OrganizerError::ValidationFailed {
+        message: format!("cannot create output dir: {e}"),
+        details: serde_json::Value::Null,
+    })?;
+    let mut report = ExifStripReport::default();
+    let mut claimed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for dir in walk::walk_dirs(&params.included_directories, stop_flag, output_dir) {
         if stopped(stop_flag) {
             return Err(cancelled_err());
         }
-        for name in dir.names {
-            let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
-            if !matches!(ext.as_str(), "jpg" | "jpeg") {
-                continue; // EXIF strip targets JPEG (PNG/WEBP handled later)
-            }
+        let jpeg_names: Vec<String> = dir
+            .names
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.rsplit('.').next().unwrap_or("").to_lowercase().as_str(),
+                    "jpg" | "jpeg"
+                )
+            }) // EXIF strip targets JPEG (PNG/WEBP handled later)
+            .cloned()
+            .collect();
+        if jpeg_names.is_empty() {
+            continue;
+        }
+        let out_sub = if dir.rel.is_empty() {
+            output_dir.to_path_buf()
+        } else {
+            output_dir.join(&dir.rel)
+        };
+        std::fs::create_dir_all(&out_sub).map_err(|e| OrganizerError::ValidationFailed {
+            message: format!("cannot create {}: {e}", out_sub.display()),
+            details: serde_json::Value::Null,
+        })?;
+        for name in jpeg_names {
             let src = std::path::Path::new(&dir.path).join(&name);
-            let img = image::open(&src).map_err(|_| OrganizerError::UnreadableMedia {
-                message: format!("decode failed: {}", src.display()),
-            })?;
-            let dest = output_dir.join(&name);
+            // One unreadable photo must not abort the strip — skip and report.
+            let img = match image::open(&src) {
+                Ok(img) => img,
+                Err(_) => {
+                    report.skipped.push(src.to_string_lossy().to_string());
+                    continue;
+                }
+            };
+            let dest = unique_in_dir(&out_sub, &name, &mut claimed);
             let mut buf = Vec::new();
             let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 95);
             img.write_with_encoder(enc)
                 .map_err(|_| OrganizerError::UnreadableMedia {
-                    message: "encode failed".into(),
+                    message: format!("encode failed: {}", src.display()),
                 })?;
             std::fs::write(&dest, buf).map_err(|e| OrganizerError::ValidationFailed {
                 message: format!("write failed: {e}"),
                 details: serde_json::Value::Null,
             })?;
-            written.push(dest.to_string_lossy().to_string());
+            report.written.push(dest.to_string_lossy().to_string());
             if let Some(cb) = progress {
-                cb(written.len() as u64, 0);
+                cb(report.written.len() as u64, 0);
             }
         }
     }
-    Ok(written)
+    Ok(report)
+}
+
+/// Next free destination for `name` inside `dir`, disambiguating with the plan
+/// grammar (` (2)`) so two roots that mirror to the same relative path cannot
+/// silently replace each other's copy.
+///
+/// A name is only usable if it is free BOTH within this run (`claimed`) and on
+/// disk: `claimed` starts empty per invocation, so a second run into the same
+/// output dir would otherwise clobber the first run's copies (the strip is not
+/// an Operation batch — there is no inverse to restore them from).
+fn unique_in_dir(
+    dir: &std::path::Path,
+    name: &str,
+    claimed: &mut std::collections::HashSet<String>,
+) -> std::path::PathBuf {
+    let candidate = |name: &str| dir.join(name).to_string_lossy().to_lowercase();
+    let usable = |trial: &str| !claimed.contains(&candidate(trial)) && !dir.join(trial).exists();
+    let mut dest = dir.join(name);
+    if !usable(name) {
+        let stem = std::path::Path::new(name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| String::from("file"));
+        let ext = std::path::Path::new(name)
+            .extension()
+            .map(|e| e.to_string_lossy().to_string())
+            .unwrap_or_default();
+        for n in 2u32.. {
+            let trial = if ext.is_empty() {
+                format!("{stem} ({n})")
+            } else {
+                format!("{stem} ({n}).{ext}")
+            };
+            if usable(&trial) {
+                dest = dir.join(&trial);
+                break;
+            }
+        }
+    }
+    claimed.insert(candidate(&dest.to_string_lossy()));
+    dest
 }
 
 /// Minimal directory walk used by the exif remover (avoids czkawka's
 /// output-layout coupling).
 mod walk {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
     pub struct Dir {
         pub path: String,
+        /// `path` relative to the root it was reached from (empty for a root
+        /// itself). Mirroring a tree into an output folder needs this: without
+        /// it the tree flattens and two same-named files from different folders
+        /// overwrite each other.
+        pub rel: String,
         pub names: Vec<String>,
     }
-    pub fn walk_dirs(roots: &[String]) -> Vec<Dir> {
+
+    /// Depth-first walk of `roots`, skipping every subtree under `exclude` (the
+    /// strip's own output dir — re-reading it would re-encode previous outputs
+    /// and grow the tree every run) and stopping within one directory of STOP.
+    pub fn walk_dirs(
+        roots: &[String],
+        stop: &Arc<AtomicBool>,
+        exclude: &std::path::Path,
+    ) -> Vec<Dir> {
         let mut out = Vec::new();
-        let mut stack: Vec<String> = roots.to_vec();
-        while let Some(dir) = stack.pop() {
+        let mut stack: Vec<(String, String)> = roots
+            .iter()
+            .filter(|r| !std::path::Path::new(r.as_str()).starts_with(exclude))
+            .map(|r| (r.clone(), String::new()))
+            .collect();
+        while let Some((dir, rel)) = stack.pop() {
+            if stop.load(Ordering::Relaxed) {
+                return out;
+            }
             let Ok(rd) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -433,12 +542,27 @@ mod walk {
             for entry in rd.filter_map(|e| e.ok()) {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    stack.push(entry.path().to_string_lossy().to_string());
+                    let child = entry.path();
+                    if child.starts_with(exclude) {
+                        continue;
+                    }
+                    stack.push((
+                        child.to_string_lossy().to_string(),
+                        if rel.is_empty() {
+                            name.clone()
+                        } else {
+                            format!("{rel}/{name}")
+                        },
+                    ));
                 } else {
                     names.push(name);
                 }
             }
-            out.push(Dir { path: dir, names });
+            out.push(Dir {
+                path: dir,
+                rel,
+                names,
+            });
         }
         out
     }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { convertPreview, convertRun, awaitOpDone } from "../api";
+import { convertPreview, convertRun, runOp } from "../api";
 import type { ApiError } from "../types";
 import { basename } from "../format";
 
@@ -46,12 +46,11 @@ export default function Convert({ defaultSource, disabled = false }: Props) {
     setRunning(true);
     setErr(null);
     try {
-      const started = await convertRun(previewPaths);
-      const summary = (await awaitOpDone(started.op_id)) as {
+      const summary = await runOp<{
         converted: number;
         failed: number;
         results: { source: string; jpg?: string; error?: string }[];
-      };
+      }>(() => convertRun(previewPaths));
       setSummary(summary);
       setPreviewPaths(null);
     } catch (e) {

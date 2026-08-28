@@ -114,11 +114,17 @@ impl Store {
             params![run_id],
         )
         .map_err(organizer_error)?;
-        for g in groups {
-            tx.execute(
-                "INSERT INTO duplicate_groups(group_id, run_id, signature, keeper_path,
-                 member_paths, dupe_paths, members_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
+        {
+            // Prepare once, execute per row — re-preparing per row cost
+            // measurably on large previews (thousands of groups).
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO duplicate_groups(group_id, run_id, signature, keeper_path,
+                     member_paths, dupe_paths, members_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(organizer_error)?;
+            for g in groups {
+                stmt.execute(params![
                     g.group_id,
                     run_id,
                     g.fingerprint,
@@ -126,9 +132,9 @@ impl Store {
                     serde_json::to_string(&g.member_paths).unwrap(),
                     serde_json::to_string(&g.dupes).unwrap(),
                     serde_json::to_string(&g.members).unwrap(),
-                ],
-            )
-            .map_err(organizer_error)?;
+                ])
+                .map_err(organizer_error)?;
+            }
         }
         for (i, op) in operations.iter().enumerate() {
             let op_id = format!("{run_id}-op-{i:05}");
@@ -269,6 +275,10 @@ impl Store {
     }
 
     /// Next globally-monotonic LIFO sequence number (FR-33/34).
+    ///
+    /// Only for callers that are not executing a batch (migration markers). A
+    /// real execute must use [`Store::begin_batch`], which reserves the seq
+    /// inside the insert's own transaction.
     pub fn next_batch_seq(&self) -> Result<i64, mo_domain::model::OrganizerError> {
         let m: i64 = self
             .conn
@@ -277,6 +287,104 @@ impl Store {
             })
             .map_err(organizer_error)?;
         Ok(m + 1)
+    }
+
+    /// Reserve the next LIFO seq and write the batch as `pending` in a single
+    /// transaction, before any file is touched. Returns the reserved seq.
+    ///
+    /// Closes two defects in the old `next_batch_seq()` + `append_batch()`
+    /// pair: they were separate statements, so two concurrent confirms could
+    /// compute the same seq and collide on the UNIQUE index *after* their files
+    /// had already moved; and the row was written only once every move had
+    /// succeeded, so a crash in that gap left files relocated with no history
+    /// record to put them back.
+    pub fn begin_batch(
+        &self,
+        batch: &BatchRecord,
+    ) -> Result<u64, mo_domain::model::OrganizerError> {
+        let ops_json = serde_json::to_string(&batch.operations).map_err(|e| {
+            mo_domain::model::OrganizerError::ValidationFailed {
+                message: format!("cannot serialize batch operations: {e}"),
+                details: serde_json::Value::Null,
+            }
+        })?;
+        let tx = self.conn.unchecked_transaction().map_err(organizer_error)?;
+        let seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM batches", [], |r| {
+                r.get(0)
+            })
+            .map_err(organizer_error)?;
+        tx.execute(
+            "INSERT INTO batches(batch_id, run_id, seq, created_at, executed_at, state,
+             undone_at, operations_json) VALUES (?1, ?2, ?3, ?4, NULL, 'pending', NULL, ?5)",
+            params![
+                batch.batch_id,
+                batch.run_id,
+                seq,
+                batch.created_at,
+                ops_json
+            ],
+        )
+        .map_err(organizer_error)?;
+        tx.commit().map_err(organizer_error)?;
+        Ok(seq as u64)
+    }
+
+    /// Promote a pending batch to `executed`, storing the post-move undo
+    /// snapshots. Errors if the row is gone — history must not silently lose
+    /// the record of work that already happened on disk.
+    pub fn finalize_batch(
+        &self,
+        batch_id: &str,
+        operations: &[Operation],
+        at: &str,
+    ) -> Result<(), mo_domain::model::OrganizerError> {
+        let ops_json = serde_json::to_string(operations).map_err(|e| {
+            mo_domain::model::OrganizerError::ValidationFailed {
+                message: format!("cannot serialize batch operations: {e}"),
+                details: serde_json::Value::Null,
+            }
+        })?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE batches SET state='executed', executed_at=?2, operations_json=?3
+                 WHERE batch_id=?1",
+                params![batch_id, at, ops_json],
+            )
+            .map_err(organizer_error)?;
+        if changed == 0 {
+            return Err(mo_domain::model::OrganizerError::NotFound {
+                message: format!("batch {batch_id} vanished before it could be recorded"),
+            });
+        }
+        Ok(())
+    }
+
+    /// Remove a pending batch whose execute failed and was rolled back: nothing
+    /// changed on disk, so history should not claim otherwise.
+    pub fn abandon_batch(&self, batch_id: &str) -> Result<(), mo_domain::model::OrganizerError> {
+        self.conn
+            .execute(
+                "DELETE FROM batches WHERE batch_id=?1 AND state='pending'",
+                params![batch_id],
+            )
+            .map_err(organizer_error)?;
+        Ok(())
+    }
+
+    /// Batches left `pending` by a crash mid-execute: files may have moved with
+    /// the run never completing, so these need surfacing, not silent omission.
+    pub fn pending_batches(&self) -> Result<Vec<BatchRecord>, mo_domain::model::OrganizerError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT batch_id, run_id, seq, state, created_at, executed_at, undone_at,
+                 operations_json FROM batches WHERE state='pending' ORDER BY seq DESC",
+            )
+            .map_err(organizer_error)?;
+        let rows = stmt.query_map([], row_to_batch).map_err(organizer_error)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(organizer_error)
     }
 
     pub fn latest_executed_batch_id(
@@ -576,11 +684,17 @@ impl Store {
         rows: &[ToolResultRow],
     ) -> Result<(), mo_domain::model::OrganizerError> {
         let tx = self.conn.unchecked_transaction().map_err(organizer_error)?;
-        for (group_idx, row_idx, path, size, mtime, is_reference) in rows {
-            tx.execute(
-                "INSERT OR REPLACE INTO tool_results(session_id, group_idx, row_idx, path,
+        // Prepare once — big scans write tens of thousands of rows here and
+        // per-row prepare dominated the import.
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR REPLACE INTO tool_results(session_id, group_idx, row_idx, path,
                  size_bytes, mtime, is_reference) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
+                )
+                .map_err(organizer_error)?;
+            for (group_idx, row_idx, path, size, mtime, is_reference) in rows {
+                stmt.execute(params![
                     session_id,
                     group_idx,
                     row_idx,
@@ -588,9 +702,9 @@ impl Store {
                     size,
                     mtime,
                     *is_reference as i64
-                ],
-            )
-            .map_err(organizer_error)?;
+                ])
+                .map_err(organizer_error)?;
+            }
         }
         tx.commit().map_err(organizer_error)?;
         Ok(())
@@ -734,15 +848,33 @@ fn row_to_batch(r: &rusqlite::Row<'_>) -> rusqlite::Result<BatchRecord> {
         batch_id: r.get("batch_id")?,
         run_id: r.get("run_id")?,
         seq: r.get::<_, i64>("seq")? as u64,
-        state: if state == "undone" {
-            BatchState::Undone
-        } else {
-            BatchState::Executed
+        state: match state.as_str() {
+            "undone" => BatchState::Undone,
+            "pending" => BatchState::Pending,
+            "superseded" => BatchState::Superseded,
+            _ => BatchState::Executed,
         },
         created_at: r.get("created_at")?,
         executed_at: r.get("executed_at")?,
         undone_at: r.get("undone_at")?,
-        operations: serde_json::from_str(&ops_json).unwrap_or_default(),
+        operations: parse_operations_json(&ops_json)?,
+    })
+}
+
+/// `operations_json` is the 8th column of every batch SELECT in this file.
+const OPERATIONS_JSON_COLUMN: usize = 7;
+
+/// A corrupt `operations_json` blob must surface, never degrade to an empty op
+/// list. `unwrap_or_default` made undo apply zero inverses, report success and
+/// mark the batch `undone` — destroying the only record that could have put
+/// those files back, with no error anywhere.
+fn parse_operations_json(ops_json: &str) -> Result<Vec<Operation>, rusqlite::Error> {
+    serde_json::from_str(ops_json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            OPERATIONS_JSON_COLUMN,
+            rusqlite::types::Type::Text,
+            Box::new(e),
+        )
     })
 }
 
@@ -788,6 +920,7 @@ fn run_state_str(s: RunState) -> &'static str {
 }
 fn batch_state_str(s: BatchState) -> &'static str {
     match s {
+        BatchState::Pending => "pending",
         BatchState::Executed => "executed",
         BatchState::Undone => "undone",
         BatchState::Superseded => "superseded",
@@ -807,8 +940,13 @@ impl SharedStore {
         Self(std::sync::Mutex::new(store))
     }
     /// Run a closure with the inner store (blocks other trait callers).
+    /// Poison recovery, same posture as the app's store handle: a panic in
+    /// one caller must not brick every later history/preset/undo access.
     pub fn with<R>(&self, f: impl FnOnce(&Store) -> R) -> R {
-        f(&self.0.lock().unwrap())
+        f(&self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 }
 
@@ -846,10 +984,25 @@ impl mo_domain::gateway::HistoryStore for SharedStore {
 
 impl mo_domain::undo::UndoStore for Store {
     fn latest_executed_batch_id(&self) -> Option<String> {
-        Store::latest_executed_batch_id(self).ok().flatten()
+        match Store::latest_executed_batch_id(self) {
+            Ok(v) => v,
+            // A storage fault here would surface downstream as "nothing to
+            // undo" — log it loudly. The UndoStore trait's Option signature
+            // cannot carry the error (Result-carrying refactor deferred).
+            Err(e) => {
+                log::error!("undo lookup failed (latest executed batch): {e}");
+                None
+            }
+        }
     }
     fn get_batch(&self, batch_id: &str) -> Option<BatchRecord> {
-        Store::get_batch(self, batch_id).ok().flatten()
+        match Store::get_batch(self, batch_id) {
+            Ok(v) => v,
+            Err(e) => {
+                log::error!("undo lookup failed (batch {batch_id}): {e}");
+                None
+            }
+        }
     }
     fn mark_undone(
         &self,

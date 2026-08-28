@@ -148,9 +148,34 @@ impl RunSnapshot {
     }
 }
 
-/// Pipeline dependencies (all trait objects except the store).
+/// Owned, poison-recovering handle to the run store.
+///
+/// `PipelineDeps` used to hold a `&Store` borrowed from a `MutexGuard`, which
+/// structurally forced every caller to keep the store lock across the whole
+/// scan/plan/execute — freezing every other command behind a minutes-long
+/// hold. An owned handle makes the lock scope per-call: pipeline code locks
+/// only at its write points and nothing can hold the lock across a phase.
+#[derive(Clone)]
+pub struct StoreHandle(pub Arc<Mutex<Store>>);
+
+impl StoreHandle {
+    pub fn new(store: Store) -> Self {
+        Self(Arc::new(Mutex::new(store)))
+    }
+
+    /// Lock with poison recovery: a panic in one command must not brick every
+    /// history/preset/undo command for the rest of the session (the store's
+    /// own invariants survive a caller panic — same posture as ToolRegistry).
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Pipeline dependencies (all trait objects except the store handle).
 pub struct PipelineDeps<'a> {
-    pub store: &'a Store,
+    pub store: StoreHandle,
     pub gateway: &'a dyn FilesystemGateway,
     pub geocoder: &'a dyn Geocoder,
     pub metadata: &'a dyn MetadataReader,
@@ -295,6 +320,14 @@ pub fn plan(
             .or_else(|| config.source_trees.first().cloned())
             .unwrap_or_default(),
     );
+    // Planning walks every retained item and can stat the tree repeatedly; on a
+    // large library it is long enough that STOP has to be honoured here too.
+    if cancelled(snap) {
+        return Err(OrganizerError::ValidationFailed {
+            message: "cancelled".into(),
+            details: serde_json::Value::Null,
+        });
+    }
     let operations = plan_operations(
         &items,
         &groups,
@@ -433,24 +466,62 @@ pub fn confirm_execute(
             }
         }
     };
-    let executed = execute_batch_atomic(&operations, deps.gateway, &mut |d, t| sink_emitter(d, t))?;
-
-    // Record History: globally-monotonic LIFO seq (FR-32).
+    // Record intent BEFORE any side effect. The row exists — carrying the
+    // planned inverses — from the first move onward, so a crash mid-execute
+    // leaves evidence and a record to undo from, instead of files that moved
+    // with nothing to put them back. `begin_batch` reserves the LIFO seq in the
+    // same transaction, which also removes the concurrent-confirm UNIQUE
+    // collision the old `next_batch_seq()` + `append_batch()` pair allowed.
     let batch_id = uuid::Uuid::new_v4().to_string();
-    let now = deps.clock.now_utc_iso();
-    let seq = deps.store.next_batch_seq()? as u64;
-    let batch = BatchRecord {
-        batch_id,
+    let mut batch = BatchRecord {
+        batch_id: batch_id.clone(),
         run_id: run_id.into(),
-        seq,
-        state: BatchState::Executed,
-        created_at: now.clone(),
-        executed_at: Some(now.clone()),
+        seq: 0,
+        state: BatchState::Pending,
+        created_at: deps.clock.now_utc_iso(),
+        executed_at: None,
         undone_at: None,
-        operations: executed,
+        operations: operations.clone(),
     };
-    deps.store.append_batch(&batch)?;
+    batch.seq = deps.store.lock().begin_batch(&batch)?;
+
+    // STOP has to reach the move loop itself, not just the scan before it.
+    let cancel_flag = snap.map(|s| s.stop_flag());
+    let cancelled_now = || {
+        cancel_flag
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+    };
+    let executed = match execute_batch_atomic(
+        &operations,
+        deps.gateway,
+        &mut |d, t| sink_emitter(d, t),
+        &cancelled_now,
+    ) {
+        Ok(executed) => executed,
+        Err(failure) => {
+            // A clean unwind put every applied move back at its source, so
+            // the pending row now describes work that did not happen —
+            // drop it. A dirty unwind means some files are still sitting
+            // at their destinations and this row is the only record of
+            // them: leave it `pending` (it stays out of the LIFO chain
+            // either way, and startup warns about it for exactly this).
+            if failure.rollback_clean() {
+                let _ = deps.store.lock().abandon_batch(&batch_id);
+            }
+            return Err(failure.err);
+        }
+    };
+
+    let now = deps.clock.now_utc_iso();
+    batch.state = BatchState::Executed;
+    batch.executed_at = Some(now.clone());
+    batch.operations = executed;
     deps.store
+        .lock()
+        .finalize_batch(&batch_id, &batch.operations, &now)?;
+    deps.store
+        .lock()
         .set_run_state(run_id, RunState::Executed, None, None, Some(&now))?;
     Ok(batch)
 }
@@ -511,8 +582,50 @@ pub fn items_from_checkpoint(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .into(),
-            fingerprint: ContentFingerprint::default(),
+            // save_checkpoint persists this; restoring a default discarded the
+            // decomposed matcher values a resumed run still needs.
+            fingerprint: i
+                .get("fingerprint")
+                .and_then(|v| serde_json::from_value::<ContentFingerprint>(v.clone()).ok())
+                .unwrap_or_default(),
         });
     }
     Some((config, items, skipped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Structural guard: `PipelineDeps` must stay `Send` so Phase-3 command
+    /// offloading can move it onto blocking threads. This fails to compile the
+    /// moment a borrowed `MutexGuard` (or any `!Send` field) sneaks back in.
+    #[test]
+    fn pipeline_deps_is_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<PipelineDeps<'static>>();
+        assert_send::<StoreHandle>();
+    }
+
+    #[test]
+    fn store_handle_recovers_from_poison() {
+        // A panic under the lock must not brick every later store access.
+        let dir = std::env::temp_dir().join(format!("mo-storehandle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let handle = StoreHandle::new(Store::open(&dir.join("t.db")).unwrap());
+        let for_panic = handle.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = for_panic.lock();
+            panic!("poison the store mutex");
+        }));
+        let guard = handle.lock();
+        // Any store call proving the handle is usable again.
+        assert_eq!(
+            guard.total_batches(None).unwrap_or(0),
+            0,
+            "store usable after a poisoned lock"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -59,15 +59,18 @@ const I = {
   gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
 };
 
-// One drawer per category. Duplicates (the flagship flow) stays pinned at
-// the top; every other category is its own collapsible drawer.
+// Core flows stay pinned above the drawers; everything else lives in a
+// collapsed-by-default category drawer. The eight "Clean" tools are split
+// by intent (free space vs. integrity) so no drawer lists more than four.
 const PINNED: Item[] = [
   { key: "duplicates", label: "Duplicate Files", desc: "Find byte-identical and visually similar files, pick keepers, quarantine the rest (undoable)", icon: I.copies },
+  { key: "organize", label: "Organize Files", desc: "Plan and apply a folder reorganization for your media (preview → confirm → undo)", icon: I.box },
 ];
 
-const CATEGORIES: { title: string; tools: Item[] }[] = [
+const CATEGORIES: { title: string; icon: string; tools: Item[] }[] = [
   {
     title: "Find Similar",
+    icon: I.img,
     tools: [
       { key: "similar-images", label: "Similar Images", desc: "Perceptually similar photos — catches re-saves, edits and rescales, not just exact copies", icon: I.img },
       { key: "similar-videos", label: "Similar Videos", desc: "Visually similar videos via audio/visual fingerprinting", icon: I.video },
@@ -75,30 +78,38 @@ const CATEGORIES: { title: string; tools: Item[] }[] = [
     ],
   },
   {
-    title: "Clean",
+    title: "Free Up Space",
+    icon: I.chart,
     tools: [
       { key: "big-files", label: "Big Files", desc: "List the N largest files under the scanned folders", icon: I.chart },
       { key: "empty-folders", label: "Empty Folders", desc: "Find empty directories you can delete", icon: I.folder },
       { key: "empty-files", label: "Empty Files", desc: "Find zero-byte files", icon: I.file },
       { key: "temporary-files", label: "Temporary Files", desc: "Find temp/junk files (lock files, partials, caches)", icon: I.clock },
-      { key: "invalid-symlinks", label: "Invalid Symlinks", desc: "Find symlinks pointing at missing targets", icon: I.link },
+    ],
+  },
+  {
+    title: "Check Health",
+    icon: I.broken,
+    tools: [
       { key: "broken-files", label: "Broken Files", desc: "Find files that fail to open/decode (corrupt media)", icon: I.broken },
+      { key: "invalid-symlinks", label: "Invalid Symlinks", desc: "Find symlinks pointing at missing targets", icon: I.link },
       { key: "bad-extensions", label: "Bad Extensions", desc: "Find files whose content doesn't match their extension", icon: I.ext },
       { key: "bad-names", label: "Bad Names", desc: "Find files with problematic names, then fix them with the sanitizer styles", icon: I.name },
     ],
   },
   {
     title: "Convert & Fix",
+    icon: I.swap,
     tools: [
       { key: "converter", label: "Converter", hint: "PNG · HEIC · JPG", desc: "Convert images between PNG, JPG and HEIC (batch, reversible via keep-originals)", icon: I.swap },
       { key: "exif-remover", label: "Exif Remover", desc: "Strip EXIF metadata by writing cleaned copies to a folder — originals untouched", icon: I.eye },
       { key: "renamer", label: "Renamer", hint: "patterns · tags", desc: "Rename files by pattern ({title} {author} {date} {location}) with MP3 tag editing", icon: I.name },
       { key: "clean-tools", label: "Clean Tools", hint: "dirs · health · names", desc: "Empty-dir cleanup, library health check, filename sanitizer", icon: I.broom },
-      { key: "organize", label: "Organize Files", desc: "Plan and apply a folder reorganization for your media (preview → confirm → undo)", icon: I.box },
     ],
   },
   {
     title: "App",
+    icon: I.gear,
     tools: [
       { key: "history", label: "History & Undo", desc: "Browse past operation batches and undo them", icon: I.undo },
       { key: "dedication", label: "Dedication", desc: "In loving remembrance of Tariq Al Fayad (1997–2020)", icon: I.candle },
@@ -181,14 +192,20 @@ export default function ToolSidebar({
     () => localStorage.getItem(COLLAPSE_KEY) === "1"
   );
   // Which category drawers are open (accordion; multiple may be open).
+  // Everything starts COLLAPSED — the de-cluttered default is the two pinned
+  // flows plus five quiet drawer headers. Key bumped to v2 so pre-revamp
+  // persisted "everything open" state doesn't resurrect itself.
   const [openCats, setOpenCats] = useState<Set<string>>(() => {
     try {
-      const saved = localStorage.getItem("mo-sidebar-cats");
+      const saved = localStorage.getItem("mo-sidebar-cats-v2");
       if (saved) return new Set(JSON.parse(saved) as string[]);
     } catch { /* fall through */ }
-    return new Set(["Find Similar", "Clean"]);
+    return new Set();
   });
   const [query, setQuery] = useState("");
+  // Rail mode: which category's flyout drawer is open (hover/click).
+  const [flyout, setFlyout] = useState<string | null>(null);
+  const flyoutTimer = useRef<number | null>(null);
   const dragRef = useRef<{ startX: number; startW: number } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -200,7 +217,7 @@ export default function ToolSidebar({
     localStorage.setItem(COLLAPSE_KEY, collapsed ? "1" : "0");
   }, [collapsed]);
   useEffect(() => {
-    localStorage.setItem("mo-sidebar-cats", JSON.stringify([...openCats]));
+    localStorage.setItem("mo-sidebar-cats-v2", JSON.stringify([...openCats]));
   }, [openCats]);
 
   // Keyboard shortcut: Ctrl/Cmd+K focuses the tool filter.
@@ -298,7 +315,12 @@ export default function ToolSidebar({
       onKeyDown={onKeyDown}
     >
       <div className="sidebar-brand">
-        <span className="brand-mark">MO</span>
+        <img
+          src="media_org_logo.png"
+          alt="Media Organizer"
+          className="brand-mark brand-logo"
+          draggable={false}
+        />
         {!collapsed && <span className="brand-name">Media Organizer</span>}
         {!collapsed && (
           <button
@@ -370,29 +392,86 @@ export default function ToolSidebar({
         {filtered.map((cat) => {
           const open = isCatOpen(cat.title);
           const containsActive = cat.tools.some((t) => t.key === active);
-          return (
-            <div key={cat.title} className={"sidebar-drawer" + (open ? " open" : "")}>
-              {!collapsed ? (
+
+          // Rail mode: one icon per category; hover/click opens a flyout
+          // drawer with the labelled tools. Nothing is laid out flat.
+          if (collapsed) {
+            return (
+              <div
+                key={cat.title}
+                className={"rail-cat" + (flyout === cat.title ? " open" : "")}
+                onMouseEnter={() => {
+                  if (flyoutTimer.current) window.clearTimeout(flyoutTimer.current);
+                  setFlyout(cat.title);
+                }}
+                onMouseLeave={() => {
+                  flyoutTimer.current = window.setTimeout(
+                    () => setFlyout((f) => (f === cat.title ? null : f)),
+                    180
+                  );
+                }}
+              >
                 <button
                   type="button"
-                  className={"sidebar-drawer-toggle" + (containsActive ? " has-active" : "")}
-                  onClick={() => toggleCat(cat.title)}
-                  aria-expanded={open}
+                  className={
+                    "rail-cat-btn" +
+                    (containsActive ? " has-active" : "") +
+                    (flyout === cat.title ? " open" : "")
+                  }
+                  onClick={() => setFlyout((f) => (f === cat.title ? null : cat.title))}
+                  aria-label={`${cat.title} tools`}
+                  aria-expanded={flyout === cat.title}
                 >
-                  <span className="tool-label">{cat.title}</span>
+                  <PathIcon d={cat.icon} />
                 </button>
-              ) : (
-                <div className="rail-divider" aria-hidden="true" />
-              )}
-              <div className={"sidebar-drawer-body" + (open && !collapsed ? "" : " hidden")}>
-                {(open || collapsed) && cat.tools.map((t) => (
+                {flyout === cat.title && (
+                  <div className="rail-flyout" role="menu" aria-label={cat.title}>
+                    <p className="rail-flyout-title">{cat.title}</p>
+                    {cat.tools.map((t) => (
+                      <button
+                        key={t.key}
+                        type="button"
+                        role="menuitem"
+                        className={"flyout-item" + (active === t.key ? " active" : "")}
+                        title={t.desc ? `${t.label}\n${t.desc}` : t.label}
+                        onClick={() => {
+                          setFlyout(null);
+                          onSelect(t.key);
+                        }}
+                      >
+                        <PathIcon d={t.icon} />
+                        <span className="tool-label">{t.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          return (
+            <div key={cat.title} className={"sidebar-drawer" + (open ? " open" : "")}>
+              <button
+                type="button"
+                className={"sidebar-drawer-toggle" + (containsActive ? " has-active" : "")}
+                onClick={() => toggleCat(cat.title)}
+                aria-expanded={open}
+              >
+                <PathIcon d={cat.icon} className="drawer-icon" />
+                <span className="tool-label">{cat.title}</span>
+                <span className="drawer-count">{cat.tools.length}</span>
+                <span className="drawer-caret" aria-hidden="true">
+                  <Icon name="chevron-down" size={10} />
+                </span>
+              </button>
+              <div className={"sidebar-drawer-body" + (open ? "" : " hidden")}>
+                {open && cat.tools.map((t) => (
                   <ItemBtn
                     key={t.key}
                     item={t}
                     active={active === t.key}
                     onSelect={onSelect}
-                    compact={collapsed}
-                    focused={!collapsed && focusIdx === flatKeys.indexOf(t.key)}
+                    focused={focusIdx === flatKeys.indexOf(t.key)}
                   />
                 ))}
               </div>

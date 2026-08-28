@@ -115,3 +115,102 @@ suggested order. Tests 66 → 77.
 Still open: scheduler-runner-or-remove, graceful shutdown, store-lock scope
 during long scans, mutex poisoning, logging coverage, Convert.tsx
 delete-originals wiring, dead checkpoint feature (see unchecked items above).
+
+## Fix log — hardening + performance pass
+
+Applied 2026-08-28 on `fix/review-hardening`, sequenced C6 → C2 → C1 (shared
+edit surfaces). Tests 89 → 103. Gates: `make lint` (clippy -D warnings + tsc)
+and `make test` green at each phase boundary.
+
+1. **Dirty-rollback record loss (critical)** — `execute_batch_atomic` now
+   returns `BatchFailure { err, rolled_back, unrolled }` keyed on `op.seq`;
+   `confirm_execute` skips `abandon_batch` when the unwind failed, so the
+   pending batch row survives as the only map of files still at their
+   destinations. Regression: `rollback_failure_reports_dirty_unwind` (a failed
+   inverse leaves the seq in `unrolled` and the file at its destination).
+2. **Cancel-during-execute bricked the run (critical)** — cancel now restores
+   `Previewed` (store + snapshot + event) instead of `Failed`, which the
+   `previewed`-only guard of `confirm_run` turned into a full-rescan dead end.
+   Shared `OrganizerError::is_cancelled()` replaces string matching in
+   `finalize_failed` and the tool-scan thread.
+3. **Store lock held across whole pipeline (critical)** — `PipelineDeps` holds
+   an owned, poison-recovering `StoreHandle(Arc<Mutex<Store>>)` instead of a
+   guard borrow; pipeline code locks only at write points. Poison recovery
+   applied to every remaining `lock().unwrap()` on the store (7 sites + 
+   `SharedStore::with`). Regressions: `pipeline_deps_is_send` (compile-level
+   guard against the guard-borrow returning), `store_handle_recovers_from_poison`.
+4. **Minutes-long commands on the main thread (critical)** — heavy commands
+   (`confirm_run`, `override_keepers`, `resume_run`, `undo_*`, `health_check`,
+   `empty_dirs_preview`, `run_maintenance`, `tool_results`,
+   `tool_act_quarantine`, the preview commands, `mp3_list`) offloaded via
+   `spawn_blocking`; 23 fast store/tool commands flipped to
+   `#[tauri::command(async)]`. `health_check`/`empty_dirs_preview` now
+   register an `OpHandle` (cancellable + pausable) and return `op_id`
+   (additive field). Regressions: source-level
+   `heavy_commands_run_off_the_main_thread` +
+   `store_backed_commands_run_on_the_async_runtime`.
+5. **Quarantine selection desync (critical)** — `ToolResultsPage` carries
+   `selected` (server set ∩ page paths); `loadResults`/`applyRule` mirror it
+   into `session.selection`, and `toggle` reverts the optimistic toggle when
+   the backend rejects. UI typecheck-gated; no backend unit harness for Tauri
+   `State`, covered by the toggle-revert path.
+6. **UI safety** — render crash on non-tool views guarded (`TOOL_LABELS`
+   lookup); standalone-tool Move now goes through the shared confirm modal;
+   `reset()` deactivates the run before closing the stream and `finishRun`
+   re-checks the active guard after its await (no more spurious "failed"
+   banner on cancel); `runOp` rejects summaries carrying an `error` field;
+   health poll stops on first success.
+7. **Op threads always emit `op://done`** — `progress_bridge::spawn_op` wraps
+   the 7 op bodies: finish + emit are centralized and a panic becomes a
+   summary with an `error` field instead of a UI stuck in "running" forever.
+8. **Thumbnails (perf)** — `size` honoured (clamped to the configured max)
+   and folded into the cache key; raw `ipc::Response` bytes replace
+   `Vec<u8>`-as-JSON (≈4× smaller payloads); 256-entry in-memory LRU;
+   same-path concurrent decodes coalesce via condvar claim. Regressions:
+   `requested_size_gets_its_own_cache_entry`, `lru_stays_bounded_across_many_requests`.
+9. **Executor + shutdown (perf/correctness)** — the no-runtime fallback
+   executor parks instead of busy-polling a core
+   (`block_on_parks_until_woken`); the shutdown drain now signals live runs
+   (`RunManager::cancel_all`) — the one path that moves files — and
+   `live_count()` counts only sessions still doing work; tool sessions evict
+   lazily (same-tool on new scan, TTL 5 min otherwise).
+10. **Exif strip re-run data safety** — the walk skips `output_dir` subtrees
+    (a nested output dir used to be re-encoded every run, generational loss)
+    and `unique_in_dir` checks the filesystem as well as the in-run claim
+    set (a second run used to clobber the first run's copies); walk honours
+    the stop flag within one directory. Regressions:
+    `exif_remover_never_clobbers_a_previous_run_copy`,
+    `exif_remover_never_re_strips_its_own_output`.
+11. **Scan exclusions dropped by two tools** — `scan_empty_folders` /
+    `scan_big_files` now apply `excluded_directories` (verified against
+    czkawka 12.0.1's per-entry `is_excluded_dir`). Regression:
+    `excluded_subtree_is_ignored_by_clean_tools`.
+12. **MP3 tag writes** — non-`.mp3` paths rejected before any write; tags are
+    staged to a same-directory temp file + `fs::rename` (atomic replace, no
+    temp litter). Regressions: `rejects_non_mp3_without_touching_the_file`,
+    `atomic_write_replaces_the_file_and_leaves_no_temp_junk`.
+13. **Cross-device move mtime loss** — times are set on the still-open handle
+    before the source's (possibly read-only) permissions are copied;
+    `set_times` errors propagate. Regression:
+    `cross_device_copy_keeps_mtime_of_readonly_sources`.
+14. **Assorted** — SQL prepare-once for the two per-row insert loops
+    (`insert_tool_results`, `persist_preview` group loop); single `stat` in
+    the metadata hot path; `put_schedule` serializes outside the store
+    closure (poison candidate); swallowed undo-lookup DB faults now log
+    loudly; CSP `img-src` += `data:` (packaged builds blocked the CSS select
+    arrows); `npm run build` runs `tsc --noEmit` (CI never type-checked the
+    build).
+
+**Deliberately deferred** (recorded so they are not re-discovered as bugs):
+ADR-16 re-routing of the tool suite (sanitize/renamer/converter remain
+outside the batch pipeline by documented posture), MSRV pinning
+(`rust-toolchain.toml` still `stable`), czkawka_core dependency removal from
+src-tauri, `"pending"` batch-state wire type in the UI, a Result-carrying
+`UndoStore` trait (the log now covers diagnosis), collapsing RunSnapshot's
+five progress mutexes (the collapse touches ~15 writer sites across three
+files for a display-only benefit — re-estimate before attempting),
+`quick_fingerprint` short-read guard, honest >500-row result paging.
+
+Still open: scheduler-runner-or-remove, logging coverage, Convert.tsx
+delete-originals wiring, dead checkpoint feature (`save_checkpoint` has no
+production caller), plus the deferred tier above.

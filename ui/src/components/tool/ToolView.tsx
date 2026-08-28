@@ -91,7 +91,11 @@ export function useToolViewData(tool: ToolId, ctrl: ToolSessionController): Tool
     if (ctrl.error) return null;
     if (session.running) return null;
     if (!hasResults) return session.ticket ? "No results." : null;
+    // The shell calls this hook for every view (`view as ToolId`); a leftover
+    // session from a scan must not crash Organize/Settings with
+    // `TOOL_LABELS["organize"].one`.
     const label = TOOL_LABELS[tool];
+    if (!label) return null;
     const count = session.totalFlats > 0
       ? session.totalFlats
       : session.groups.reduce((s, g) => s + g.members.length, 0);

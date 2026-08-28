@@ -4,7 +4,7 @@
 
 use mo_domain::gateway::Clock;
 use mo_domain::model::*;
-use mo_runner::pipeline::{self, EventSink, PipelineDeps, RunStateLite};
+use mo_runner::pipeline::{self, EventSink, PipelineDeps, RunStateLite, StoreHandle};
 use mo_runner::RunSnapshot;
 use mo_store::Store;
 use std::path::PathBuf;
@@ -51,7 +51,7 @@ fn organize_run_preview_confirm_undo_roundtrip() {
     std::fs::write(src.join("ignore.txt"), "not media").unwrap();
 
     let db = dir.join("history.db");
-    let store = Store::open(&db).unwrap();
+    let store = std::sync::Arc::new(std::sync::Mutex::new(Store::open(&db).unwrap()));
     let gateway = mo_runner::FsGateway::new();
     let geocoder = mo_media::GeocodeAdapter::default();
     let metadata = mo_media::ExifMetadataReader;
@@ -66,6 +66,8 @@ fn organize_run_preview_confirm_undo_roundtrip() {
     let run_id = "e2e-run-1";
     let config_json = serde_json::to_string(&config).unwrap();
     store
+        .lock()
+        .unwrap()
         .create_run(run_id, &config.source_trees[0], &config_json, "t0")
         .unwrap();
 
@@ -73,7 +75,7 @@ fn organize_run_preview_confirm_undo_roundtrip() {
     let snap = RunSnapshot::new(run_id, &config.source_trees[0]);
     *snap.state.lock().unwrap() = RunStateLite::Scanning;
     let deps = PipelineDeps {
-        store: &store,
+        store: StoreHandle(store.clone()),
         gateway: &gateway,
         geocoder: &geocoder,
         metadata: &metadata,
@@ -89,6 +91,8 @@ fn organize_run_preview_confirm_undo_roundtrip() {
     let (operations, summary, group_previews) =
         pipeline::plan(&snap, &config, items, vec![], &deps).unwrap();
     store
+        .lock()
+        .unwrap()
         .persist_preview(run_id, &group_previews, &operations)
         .unwrap();
     assert_eq!(group_previews.len(), 0);
@@ -110,8 +114,10 @@ fn organize_run_preview_confirm_undo_roundtrip() {
         operations: operations.clone(),
         summary,
     };
-    store.set_preview(run_id, &preview).unwrap();
+    store.lock().unwrap().set_preview(run_id, &preview).unwrap();
     store
+        .lock()
+        .unwrap()
         .set_run_state(run_id, RunState::Previewed, None, None, None)
         .unwrap();
     *snap.preview.lock().unwrap() = Some(preview);
@@ -123,9 +129,11 @@ fn organize_run_preview_confirm_undo_roundtrip() {
     // Confirm: execute + history append.
     *snap.state.lock().unwrap() = RunStateLite::Executing;
     store
+        .lock()
+        .unwrap()
         .set_run_state(run_id, RunState::Executing, None, None, None)
         .unwrap();
-    let loaded_ops = store.load_operations(run_id).unwrap();
+    let loaded_ops = store.lock().unwrap().load_operations(run_id).unwrap();
     let batch =
         pipeline::confirm_execute(run_id, loaded_ops, &config, &deps, &NullSink, Some(&snap))
             .unwrap();
@@ -140,11 +148,14 @@ fn organize_run_preview_confirm_undo_roundtrip() {
     assert!(src.join("Photos/b.jpg").exists());
     assert!(src.join("Photos/c.png").exists());
     store
+        .lock()
+        .unwrap()
         .set_run_state(run_id, RunState::Executed, None, None, Some("t1"))
         .unwrap();
 
     // Undo: restores every source path (FR-33).
-    let undone = mo_domain::undo::undo_batch("", &store, &gateway, &clock, false).unwrap();
+    let undone =
+        mo_domain::undo::undo_batch("", &*store.lock().unwrap(), &gateway, &clock, false).unwrap();
     assert_eq!(undone.state, BatchState::Undone);
     assert_eq!(undone.batch_id, batch.batch_id);
     assert!(src.join("a.jpg").exists(), "undo restores a.jpg");
@@ -155,9 +166,14 @@ fn organize_run_preview_confirm_undo_roundtrip() {
     );
 
     // History intact after undo (FR-37): batch retained, marked undone.
-    let still_there = store.get_batch(&batch.batch_id).unwrap().unwrap();
+    let still_there = store
+        .lock()
+        .unwrap()
+        .get_batch(&batch.batch_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(still_there.state, BatchState::Undone);
-    assert_eq!(store.total_batches(None).unwrap(), 1);
+    assert_eq!(store.lock().unwrap().total_batches(None).unwrap(), 1);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -171,10 +187,10 @@ fn dupes_found_folder_excluded_from_scan_fr4() {
     make_jpeg(&src.join("dupes-found/old dupe-1.jpg"), "d");
 
     let db = dir.join("history.db");
-    let store = Store::open(&db).unwrap();
+    let store = std::sync::Arc::new(std::sync::Mutex::new(Store::open(&db).unwrap()));
     let gateway = mo_runner::FsGateway::new();
     let deps = PipelineDeps {
-        store: &store,
+        store: StoreHandle(store.clone()),
         gateway: &gateway,
         geocoder: &mo_media::GeocodeAdapter::default(),
         metadata: &mo_media::ExifMetadataReader,

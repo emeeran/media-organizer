@@ -1,9 +1,9 @@
 import { useState } from "react";
 import {
-  awaitOpDone,
   emptyDirsPreview,
   emptyDirsRun,
   healthCheck,
+  runOp,
   sanitizePreview,
   sanitizeRun,
   type HealthReport,
@@ -238,10 +238,9 @@ export default function Tools({ defaultRoot, disabled = false }: Props) {
                 className="danger"
                 onClick={async () => {
                   setConfirmSanitize(false);
-                  const started = await run(() => sanitizeRun(renames));
-                  const summary = (await awaitOpDone(
-                    (started as { op_id: string }).op_id,
-                  )) as { renamed?: number } | null;
+                  const summary = await run(() =>
+                    runOp<{ renamed?: number }>(() => sanitizeRun(renames)),
+                  );
                   setRenamedCount(summary?.renamed ?? null);
                   setRenames(null);
                 }}
