@@ -43,7 +43,10 @@ function AppInner() {
   const { theme, setTheme } = useTheme();
   const run = useRunPipeline();
   const ctrl = useToolSessionController();
-  const [confirmMove, setConfirmMove] = useState(false);
+  // "pipeline" = detected duplicates move; "tool" = standalone-tool quarantine.
+  // Both relocate files, so both confirm — the 12 scan tools used to move on a
+  // single click while every other destructive view confirmed first.
+  const [confirmMove, setConfirmMove] = useState<"pipeline" | "tool" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const {
@@ -106,10 +109,7 @@ function AppInner() {
           else void handleRun();
         }}
         onSelectRule={(rule) => void ctrl.applyRule(rule)}
-        onMove={() => {
-          if (isStandaloneTool) void ctrl.quarantine();
-          else setConfirmMove(true);
-        }}
+        onMove={() => setConfirmMove(isStandaloneTool ? "tool" : "pipeline")}
         moveLabel={isStandaloneTool ? "Move" : "Move duplicates"}
         moveDisabled={busy || (isStandaloneTool ? false : phase !== "previewed")}
         onSave={(fmt) => {
@@ -246,27 +246,61 @@ function AppInner() {
         </div>
       )}
 
-      {confirmMove && (
+      {confirmMove !== null && (
         <div
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="Confirm move"
-          onClick={() => setConfirmMove(false)}
+          onClick={() => setConfirmMove(null)}
         >
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>Move duplicates?</h3>
-            <p className="muted">
-              Duplicates relocate to <code>dupes-found/</code>. Reversible via Undo.
-            </p>
-            <div className="modal-actions">
-              <button className="ghost" onClick={() => setConfirmMove(false)}>
-                Cancel
-              </button>
-              <button className="primary" onClick={doMove}>
-                Move duplicates
-              </button>
-            </div>
+            {confirmMove === "pipeline" ? (
+              <>
+                <h3>Move duplicates?</h3>
+                <p className="muted">
+                  Duplicates relocate to <code>dupes-found/</code>. Reversible via Undo.
+                </p>
+                <div className="modal-actions">
+                  <button className="ghost" onClick={() => setConfirmMove(null)}>
+                    Cancel
+                  </button>
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      setConfirmMove(null);
+                      doMove();
+                    }}
+                  >
+                    Move duplicates
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3>
+                  Move {session.selection.size} selected item
+                  {session.selection.size === 1 ? "" : "s"}?
+                </h3>
+                <p className="muted">
+                  Selected items relocate to <code>dupes-found/</code>. Reversible via Undo.
+                </p>
+                <div className="modal-actions">
+                  <button className="ghost" onClick={() => setConfirmMove(null)}>
+                    Cancel
+                  </button>
+                  <button
+                    className="danger"
+                    onClick={() => {
+                      setConfirmMove(null);
+                      void ctrl.quarantine();
+                    }}
+                  >
+                    Move selected
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

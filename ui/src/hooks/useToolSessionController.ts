@@ -160,6 +160,9 @@ export function useToolSessionController() {
         flats: page.flats,
         totalGroups: page.total_groups,
         totalFlats: page.total_flats,
+        // The server holds the authoritative selection — mirror it instead of
+        // keeping whatever the local Set guessed.
+        selection: new Set(page.selected),
       });
       // Status-bar stats: count + total bytes over the first page.
       const memberBytes = page.groups.reduce(
@@ -244,10 +247,15 @@ export function useToolSessionController() {
     if (!session.ticket) return;
     try {
       await toolSelectionApply(session.ticket, rule);
-      // Re-sync local rows from the page (selection itself lives server-side
-      // and is not part of ToolResultsPage).
+      // Re-sync rows AND the local selection mirror from the page — the rule
+      // rebuilt the server-side set, so quarantine would move a different set
+      // than the pre-rule checkboxes suggested.
       const page = await toolResults(session.ticket, 0, 500);
-      session.setSession({ groups: page.groups, flats: page.flats });
+      session.setSession({
+        groups: page.groups,
+        flats: page.flats,
+        selection: new Set(page.selected),
+      });
     } catch (e) {
       setError((e as ApiError).message);
     }
@@ -255,7 +263,15 @@ export function useToolSessionController() {
 
   const toggle = async (path: string) => {
     session.toggle(path);
-    if (session.ticket) await toolToggleSelect(session.ticket, path);
+    if (!session.ticket) return;
+    try {
+      await toolToggleSelect(session.ticket, path);
+    } catch (e) {
+      // The server holds the authoritative set: revert the optimistic toggle
+      // instead of silently diverging from what quarantine would act on.
+      session.toggle(path);
+      setError((e as ApiError).message);
+    }
   };
 
   const exportCsv = (tool: ToolId) => {

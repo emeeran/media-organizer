@@ -3,9 +3,9 @@
 
 import { useState } from "react";
 import {
-  awaitOpDone,
   convertGenericPreview,
   convertGenericRun,
+  runOp,
   type ConvertMode,
 } from "../../api";
 import type { ApiError } from "../../types";
@@ -59,12 +59,11 @@ export default function ConverterView({
     setRunning(true);
     setErr(null);
     try {
-      const started = await convertGenericRun(previewPaths, mode, quality, deleteOriginals);
-      const s = (await awaitOpDone(started.op_id)) as {
+      const s = await runOp<{
         converted?: number;
         failed?: number;
         error?: string;
-      };
+      }>(() => convertGenericRun(previewPaths, mode, quality, deleteOriginals));
       if (s.error) setErr(s.error);
       else setSummary({ converted: s.converted ?? 0, failed: s.failed ?? 0 });
     } catch (e) {

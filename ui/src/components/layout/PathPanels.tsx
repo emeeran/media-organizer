@@ -2,15 +2,9 @@
 // checkbox — checked ⇒ the dir is also a reference directory) and Excluded
 // Paths, each with +/− controls. Ports the Tauri drag-drop handler.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { PathConfig } from "../../hooks/useToolSessionController";
-import Icon from "../common/Icon";
-
-const PP_HEIGHT_KEY = "mo-paths-height";
-const PP_MIN_H = 96;
-const PP_MAX_H = 420;
-const PP_DEFAULT_H = 150;
 
 /** Which filter inputs each view actually uses. Scan tools honor min-size;
  *  the extension allowlist is honored by the duplicate/similar-image finders;
@@ -237,34 +231,8 @@ export default function PathPanels({
   view?: string;
   disabled?: boolean;
 }) {
-  // Panel height is user-resizable (drag the top edge) and persisted.
-  const [height, setHeight] = useState<number>(() => {
-    const saved = Number(localStorage.getItem(PP_HEIGHT_KEY));
-    return saved >= PP_MIN_H && saved <= PP_MAX_H ? saved : PP_DEFAULT_H;
-  });
-  const dragRef = useRef<{ startY: number; startH: number } | null>(null);
-
-  useEffect(() => {
-    localStorage.setItem(PP_HEIGHT_KEY, String(height));
-  }, [height]);
-
-  const onHandleDown = useCallback(
-    (e: React.PointerEvent) => {
-      e.preventDefault();
-      dragRef.current = { startY: e.clientY, startH: height };
-      (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    },
-    [height]
-  );
-  const onHandleMove = useCallback((e: React.PointerEvent) => {
-    if (!dragRef.current) return;
-    // Dragging the top edge UP grows the panel.
-    const next = dragRef.current.startH + (dragRef.current.startY - e.clientY);
-    setHeight(Math.min(PP_MAX_H, Math.max(PP_MIN_H, next)));
-  }, []);
-  const onHandleUp = useCallback(() => {
-    dragRef.current = null;
-  }, []);
+  // Height is owned by the enclosing bottom dock (AppShell): the panels fill
+  // whatever the dock gives them and scroll inside it.
 
   // Tauri drag-drop lands as absolute paths on the window (dragDropEnabled).
   const cfgRef = useRef(config);
@@ -301,35 +269,13 @@ export default function PathPanels({
 
   const relevance = filtersFor(view);
   const refSet = new Set(config.reference);
-  const maxRows = Math.max(config.included.length, config.excluded.length);
-  const hasFilters = !!(relevance?.minSize || relevance?.extensions || relevance?.bigN);
-  // Content-driven floor: grow to fit up to ~6 rows (no scrolling needed
-  // for typical configs); beyond that, at least the stored height applies
-  // and rows scroll internally. The user's explicit resize always wins when
-  // larger than the content floor.
-  const autoH = Math.min(
-    PP_MAX_H,
-    Math.max(PP_MIN_H, 58 + Math.min(maxRows, 6) * 24 + (hasFilters ? 30 : 0))
-  );
-  const panelH = Math.max(height, autoH);
 
   return (
     <section
       className="path-panels-wrap"
       aria-label="directories"
     >
-      <div
-        className="pp-resizer"
-        role="separator"
-        aria-orientation="horizontal"
-        aria-label="resize paths panel"
-        onPointerDown={onHandleDown}
-        onPointerMove={onHandleMove}
-        onPointerUp={onHandleUp}
-        onDoubleClick={() => setHeight(PP_DEFAULT_H)}
-        title="Drag to resize · double-click to reset"
-      />
-      <div className="path-panels" style={{ height: panelH }}>
+      <div className="path-panels">
       <PathPanel
         title="Included Paths"
         color="green"
@@ -364,18 +310,6 @@ export default function PathPanels({
         disabled={disabled}
       />
       </div>
-      <button
-        type="button"
-        className="pp-collapse-btn"
-        onClick={() =>
-          setHeight((h) => (h >= PP_MAX_H ? PP_DEFAULT_H : Math.min(PP_MAX_H, h * 2)))
-        }
-        aria-label="toggle paths panel height"
-        title="Toggle paths panel height (tall ↔ default)"
-      >
-        <Icon name={height >= PP_MAX_H ? "chevron-down" : "chevron-up"} size={12} />
-        <span>Paths</span>
-      </button>
     </section>
   );
 }

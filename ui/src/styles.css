@@ -882,13 +882,15 @@ code {
   display: flex;
   flex-direction: column;
 }
-/* CATEGORY header — bold uppercase label; tools align flush beneath it. */
+/* CATEGORY header — icon + bold uppercase label + count pill + caret. */
 .sidebar-drawer-toggle {
   display: flex;
   align-items: center;
+  gap: 8px;
   width: 100%;
-  padding: var(--sp-2) var(--sp-2) var(--sp-1);
+  padding: 7px var(--sp-2);
   border: 0;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--sidebar-ink);
   font-size: var(--fs-xs);
@@ -897,9 +899,16 @@ code {
   letter-spacing: 0.08em;
   text-align: left;
   cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.sidebar-drawer-toggle:hover { color: var(--accent); }
-.sidebar-drawer-toggle .drawer-caret { margin-left: auto; font-size: var(--fs-xs); }
+.sidebar-drawer-toggle:hover { color: var(--accent); background: var(--sidebar-hover); }
+.sidebar-drawer-toggle .drawer-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+.sidebar-drawer-toggle.has-active .drawer-icon { opacity: 1; color: var(--accent); }
 .sidebar-drawer-body {
   display: flex;
   flex-direction: column;
@@ -972,6 +981,15 @@ code {
   font-size: var(--fs-md);
   background: linear-gradient(135deg, var(--track-fill-a), var(--track-fill-b));
   color: #fff;
+}
+
+/* App logo in place of the "MO" text mark (see ToolSidebar brand row). */
+.brand-logo {
+  background: transparent;
+  padding: 0;
+  object-fit: contain;
+  flex-shrink: 0;
+  user-select: none;
 }
 .brand-name {
   font-size: var(--fs-md);
@@ -1151,22 +1169,25 @@ code {
    ============================================================ */
 
 /* -- App shell: flat sidebar + main column ------------------ */
+/* The sidebar column must track the nav's inline width (expanded width,
+   user-resized, or the 54px icon rail) — a fixed track here is what broke
+   column folding and made resizer drags fight the layout. */
 .app-shell {
   display: grid;
-  grid-template-columns: var(--rail-w, 220px) minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   height: 100vh;
 }
+.app-shell > .tool-sidebar { justify-self: start; }
 /* Depth: sidebar is the floor (--bg); the whole main column reads raised. */
 .app-shell .tool-sidebar { border-right: none; }
 
 .shell-main {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto auto auto;
+  grid-template-rows: minmax(0, 1fr) auto auto;
   grid-template-areas:
     "table"
     "status"
-    "actions"
-    "paths";
+    "bottom";
   min-width: 0;
   min-height: 0;
   background: var(--surface);
@@ -1181,11 +1202,53 @@ code {
   flex-direction: column;
 }
 .shell-main > .status-slot { grid-area: status; }
-.shell-main > .action-slot { grid-area: actions; }
-.shell-main > .paths-slot {
-  grid-area: paths;
+
+/* -- Bottom dock: scan bar + path panels, vertically resizable -------- */
+.bottom-dock {
+  grid-area: bottom;
   position: relative;
   z-index: 6;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden; /* the paths slot scrolls inside the chosen height */
+}
+.dock-resizer {
+  height: 10px;
+  flex-shrink: 0;
+  cursor: row-resize;
+  touch-action: none;
+  position: relative;
+}
+/* Grip affordance: appears on hover so the edge is discoverable. */
+.dock-resizer::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 40px;
+  height: 3px;
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+  background: var(--sidebar-border);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.dock-resizer:hover::after,
+.dock-resizer:active::after {
+  opacity: 1;
+  background: var(--accent);
+}
+.dock-resizer:hover,
+.dock-resizer:active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.bottom-dock > .action-slot { flex-shrink: 0; }
+.bottom-dock > .paths-slot {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  position: relative;
 }
 
 /* -- Flat sidebar items ---------------------- */
@@ -1304,10 +1367,13 @@ code {
 .sidebar-scroll .sidebar-drawer-toggle.has-active .tool-label { color: var(--sidebar-ink); }
 .sidebar-scroll .drawer-caret {
   transition: transform 0.16s ease;
-  display: inline-block;
-  font-size: var(--fs-xs);
+  display: inline-flex;
+  align-items: center;
+  color: var(--sidebar-hint);
+  margin-left: 6px;
 }
-.sidebar-scroll .drawer-caret.open { transform: rotate(90deg); }
+.sidebar-scroll .drawer-caret svg { width: 10px; height: 10px; }
+.sidebar-scroll .sidebar-drawer.open .drawer-caret { transform: rotate(180deg); }
 .sidebar-scroll .drawer-count {
   margin-left: auto;
   font-size: var(--fs-xs);
@@ -1327,12 +1393,82 @@ code {
 }
 .sidebar-scroll .sidebar-drawer-body.hidden { display: none; }
 
-/* Rail divider (collapsed mode) */
-.tool-sidebar.collapsed .rail-divider {
-  height: 1px;
-  margin: 8px 12px;
-  background: var(--sidebar-border);
+/* -- Rail mode: category icons + hover/click flyout drawer ----------- */
+/* The flyout must escape the nav's scroll clipping, and the rail is short
+   enough that visible overflow costs nothing. */
+.tool-sidebar.collapsed { overflow: visible; }
+.tool-sidebar.collapsed .sidebar-scroll { overflow: visible; }
+.rail-cat { position: relative; display: flex; }
+.rail-cat + .rail-cat { margin-top: 2px; }
+.rail-cat-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 9px 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--sidebar-ink-dim);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
+.rail-cat-btn svg { width: 15px; height: 15px; opacity: 0.75; }
+.rail-cat-btn:hover,
+.rail-cat-btn.open { background: var(--sidebar-hover); color: var(--sidebar-ink); }
+.rail-cat-btn.has-active { color: var(--accent); }
+.rail-cat-btn.has-active svg { opacity: 1; }
+.rail-flyout {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: -6px;
+  z-index: 60;
+  min-width: 208px;
+  padding: 8px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 10px;
+  background: var(--bg-sidebar);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  animation: flyout-in 0.14s var(--ease);
+}
+@keyframes flyout-in {
+  from { opacity: 0; transform: translateX(-4px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.rail-flyout-title {
+  margin: 2px 6px 6px;
+  font-size: var(--fs-xs);
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--sidebar-hint);
+}
+.flyout-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: 7px var(--sp-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--sidebar-ink-dim);
+  font-size: var(--fs-md);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.flyout-item svg { width: 13px; height: 13px; flex-shrink: 0; opacity: 0.7; }
+.flyout-item:hover { background: var(--sidebar-hover); color: var(--sidebar-ink); }
+.flyout-item.active {
+  background: var(--sidebar-active);
+  color: var(--sidebar-ink);
+  font-weight: 600;
+}
+.flyout-item.active svg { opacity: 1; color: var(--accent); }
 
 /* -- Sidebar footer hint ------------------------------------------- */
 .sidebar-footer-hint {
@@ -1470,49 +1606,49 @@ code {
   position: relative;
   background: var(--surface-raised);
   box-shadow: var(--elev-1);
-  min-height: 28px;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
 }
-.path-panels-wrap .pp-resizer {
+
+/* -- Dock fold toggle: fold/unfold the path panels (scan bar stays) --- */
+.dock-fold-btn {
   position: absolute;
-  top: -3px;
-  left: 0;
-  width: 100%;
-  height: 6px;
-  cursor: row-resize;
-  z-index: 25;
-  touch-action: none;
-}
-.path-panels-wrap .pp-resizer:hover, .path-panels-wrap .pp-resizer:active {
-  background: color-mix(in srgb, var(--accent) 45%, transparent);
-}
-.path-panels-wrap .pp-collapse-btn {
-  position: absolute;
-  right: var(--sp-4);
-  top: 0;
-  z-index: 26;
-  transform: translateY(-100%);
-  height: 28px;
-  padding: 0 var(--sp-3);
-  gap: var(--sp-1);
-  font-size: var(--fs-sm);
-  font-weight: 600;
+  right: 68px; /* clear of the action bar's ⋯ overflow control */
+  top: 34px; /* vertically centered on the scan-bar row below the resizer */
+  z-index: 8;
   display: inline-flex;
   align-items: center;
-  border-radius: var(--r-sm) var(--r-sm) 0 0;
-  border: 1px solid var(--border-2);
-  border-bottom: 0;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 14%, var(--surface-raised)), var(--surface-raised));
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--sidebar-border));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-raised));
   color: var(--ink-2);
-  box-shadow: var(--elev-2);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.02em;
   cursor: pointer;
-  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+  box-shadow: var(--elev-1);
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
-.path-panels-wrap .pp-collapse-btn:hover {
+.dock-fold-btn svg { color: var(--accent); }
+.dock-fold-btn:hover {
   color: var(--accent);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 24%, var(--surface-raised)), var(--surface-raised));
-  transform: translateY(-100%) translateY(-2px);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 24%, var(--surface-raised));
 }
-.path-panels-wrap.collapsed { border-top: 1px solid var(--border); }
+.bottom-dock.folded .dock-fold-btn {
+  top: 50%;
+  transform: translateY(-50%);
+  /* The only way back when folded — make it unmistakable. */
+  background: color-mix(in srgb, var(--accent) 26%, var(--surface-raised));
+  border-color: var(--accent);
+  color: var(--ink-2);
+}
 
 .path-panels {
   display: grid;
@@ -1522,6 +1658,9 @@ code {
   /* Breathing room at the window bottom (leave a margin there). */
   padding-bottom: 10px;
   min-height: 0;
+  /* Fill the height the bottom dock allots; rows scroll inside. */
+  flex: 1;
+  overflow-y: auto;
 }
 .path-panel {
   display: flex;

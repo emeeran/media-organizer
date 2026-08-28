@@ -3,7 +3,7 @@
 // PathPanels config for included dirs.
 
 import { useState } from "react";
-import { awaitOpDone, exifRemove } from "../../api";
+import { runOp, exifRemove } from "../../api";
 import type { ApiError } from "../../types";
 import ToolPage from "./ToolPage";
 
@@ -25,12 +25,11 @@ export default function ExifView({
     setErr(null);
     setWritten(null);
     try {
-      const started = await exifRemove(included, outputDir.trim());
-      const summary = (await awaitOpDone(started.op_id)) as {
+      const summary = await runOp<{
         written?: number;
         error?: string;
         note?: string;
-      };
+      }>(() => exifRemove(included, outputDir.trim()));
       if (summary.error) {
         setErr(summary.error);
       } else {

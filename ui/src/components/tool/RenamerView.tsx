@@ -5,11 +5,11 @@
 
 import { useMemo, useState } from "react";
 import {
-  awaitOpDone,
   mp3List,
   mp3SetTags,
   renamePreview,
   renameRun,
+  runOp,
   type Mp3Tags,
   type RenameOp,
   type RenameTags,
@@ -84,12 +84,11 @@ export default function RenamerView({
     setConfirming(false);
     setBusy(true);
     try {
-      const started = await renameRun(renames);
-      const s = (await awaitOpDone(started.op_id)) as {
+      const s = await runOp<{
         renamed?: number;
         failed?: number;
         error?: string;
-      };
+      }>(() => renameRun(renames));
       if (s.error) setErr(s.error);
       else setDone(`✓ ${s.renamed ?? 0} renamed${s.failed ? `, ${s.failed} failed` : ""}.`);
       setRenames(null);
@@ -125,8 +124,9 @@ export default function RenamerView({
     setErr(null);
     try {
       if (changed.length > 0) {
-        const started = await mp3SetTags(changed);
-        const s = (await awaitOpDone(started.op_id)) as { updated?: number; error?: string };
+        const s = await runOp<{ updated?: number; error?: string }>(() =>
+          mp3SetTags(changed),
+        );
         if (s.error) setErr(s.error);
         else setDone(`✓ ${s.updated ?? changed.length} files tagged.`);
       }
